@@ -157,6 +157,30 @@ would not be (see section 12).
 The gRPC port is not published to the host in the deployment: only nodes speak
 it, inside the Docker network.
 
+### Connections that die silently
+
+Each node keeps one long-lived gRPC channel per peer
+(`almacen/cluster/channels.py`). A channel reconnects by itself when its
+connection is closed, but nothing closes a connection whose other end simply
+vanished: a peer that comes back at a different address (a container recreated
+or reattached to the network gets a new IP), or packets dropped on the way. The
+socket stays open on this side, TCP keeps retransmitting into it for around
+fifteen minutes, and until then every RPC to that peer is sent into it and
+times out — even though the peer is up, every other node reaches it, and the
+peer's own outgoing gossip makes it look alive.
+
+Channels therefore send HTTP/2 keepalive pings every 5 s, also between calls,
+and tear down a connection whose ping goes unanswered for 5 s; the next call
+opens a new connection and resolves the peer's name again. The generic gRPC
+ping timeout (one minute by default) is lowered to the same 5 s, because a
+keepalive ping that falls due while another ping is unanswered waits on that
+one instead. Servers accept pings at that rate without treating them as abuse.
+Measured on the Docker deployment: after moving a node to a new IP, its peers
+reached it again within about 20 s, where without keepalive they had not after
+four minutes. `tests/integration/rpc/test_dead_transport.py` reproduces the
+silent failure in process with a proxy that stops forwarding on open
+connections.
+
 ## 5. Data model: stable identity vs content hash
 
 ```

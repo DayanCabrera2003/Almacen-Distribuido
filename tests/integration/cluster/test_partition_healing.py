@@ -64,8 +64,13 @@ class Node:
         # that silently fails would leave a server bound to nothing and produce
         # a baffling failure further down.
         self.server.start()
-        with grpc.insecure_channel(f"127.0.0.1:{self.port}") as probe:
-            grpc.channel_ready_future(probe).result(timeout=5)
+        # Wait on the pooled channel the peers use, not a throwaway one. A
+        # channel that failed while this node was down waits out a reconnect
+        # backoff before it tries again; a separate probe channel would only
+        # hide that if it happened to share the pooled channel's connection,
+        # which gRPC does only when both were built with identical options.
+        channel = self._channels.channel(f"127.0.0.1:{self.port}")
+        grpc.channel_ready_future(channel).result(timeout=5)
 
     def stop(self) -> None:
         if self.server is not None:
