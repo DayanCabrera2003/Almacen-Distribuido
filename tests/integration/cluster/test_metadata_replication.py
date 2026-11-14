@@ -110,7 +110,7 @@ def test_a_dead_peer_does_not_fail_the_write(three_nodes):
     record = FileRecord.new(name="a.txt", content_hash="h1", node_id="node1")
     replicated.insert(record)  # must not raise
 
-    # The reachable nodes have it; node3's divergence is Phase 4's problem.
+    # The reachable nodes have it; repairing node3 is anti-entropy's job.
     assert stores[0].get(record.file_id) is not None
     assert stores[1].get(record.file_id) is not None
 

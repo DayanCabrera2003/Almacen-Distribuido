@@ -1,7 +1,7 @@
 """`merge_remote` combines a peer's record with the local one.
 
-Phase 2 overwrote the local record with whatever arrived, so whichever update
-landed last won and two nodes could disagree permanently. Merging instead means
+Overwriting the local record with whatever arrived would let whichever update
+landed last win, so two nodes could disagree permanently. Merging instead means
 the outcome does not depend on arrival order, which is the point of the CRDTs.
 """
 from pathlib import Path

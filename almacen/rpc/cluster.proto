@@ -4,9 +4,8 @@ syntax = "proto3";
 package almacen;
 
 service Cluster {
-  // Phase 2: direct push of a metadata record to a peer. Phase 4's push-pull
-  // anti-entropy supersedes this as the repair mechanism, but this stays as the
-  // fast path.
+  // Direct push of a metadata record to a peer. Push-pull anti-entropy
+  // (Gossip) is the repair mechanism; this is the fast path.
   rpc ReplicateRecord(FileRecordMsg) returns (ReplicateAck);
   rpc Ping(PingRequest) returns (PingResponse);
   // Push-pull anti-entropy: the caller advertises what it has, the

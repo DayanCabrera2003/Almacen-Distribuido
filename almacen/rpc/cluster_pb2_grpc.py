@@ -55,9 +55,8 @@ class ClusterServicer:
     """Missing associated documentation comment in .proto file."""
 
     def ReplicateRecord(self, request, context):
-        """Phase 2: direct push of a metadata record to a peer. Phase 4's push-pull
-        anti-entropy supersedes this as the repair mechanism, but this stays as the
-        fast path.
+        """Direct push of a metadata record to a peer. Push-pull anti-entropy
+        (Gossip) is the repair mechanism; this is the fast path.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

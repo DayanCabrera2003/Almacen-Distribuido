@@ -149,7 +149,7 @@ def test_gossip_is_idempotent(pair):
 def test_a_peer_that_dies_mid_exchange_is_reported_not_raised(pair, monkeypatch):
     """The peer answers the digest, then goes away before the pushes land.
 
-    This is the scenario the whole phase exists for, and it runs on a background
+    This is the scenario gossip exists for, and it runs on a background
     thread: an exception escaping `gossip_once` would stop this node gossiping
     for good, with nothing in the logs to say why.
     """

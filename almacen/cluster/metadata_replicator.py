@@ -30,8 +30,8 @@ class MetadataReplicator:
     Deliberately best-effort: unlike content (where W acks are a durability
     guarantee, docs/architecture.md §13), metadata replication failing must not turn a
     successful local write into a client-visible error. A peer that misses a push
-    diverges, and nothing here repairs it — that is exactly the gap Phase 4's
-    push-pull anti-entropy closes.
+    diverges, and nothing here repairs it — that is exactly the gap push-pull
+    anti-entropy (`gossip.py`) closes.
 
     Peers the failure detector has declared dead are skipped. The push is
     awaited, so a write would otherwise wait out a full RPC timeout on every

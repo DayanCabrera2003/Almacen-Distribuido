@@ -45,7 +45,7 @@ class FileRecord:
     # bump it and the OR-Set carries no timestamps of its own.
     updated_at: datetime = field(default_factory=_utcnow)
 
-    # ---- read interface: unchanged from Phase 2 ----
+    # ---- read interface ----
 
     @property
     def name(self) -> str:
