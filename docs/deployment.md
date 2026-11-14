@@ -136,6 +136,15 @@ it is done. From then on node5's metadata writes return at once. The connected
 side is unaffected: once it has declared node5 dead, its writes stop waiting on
 node5.
 
+**Do not delete during a partition with the 20 s grace TTL above.** Detection
+alone takes about as long as the TTL, so any partition long enough to work in
+outlasts it: the isolated side purges its tombstone before the partition heals,
+the other side still holds the file live, and the delete is undone on healing —
+the resurrection described under the README's Status warning, working as
+designed. To show a delete made on one side surviving the heal, start the
+cluster with a TTL longer than the partition, e.g.
+`-e ALMACEN_GRACE_TTL_SECONDS=120`.
+
 The README walks through the full partition-and-heal demo, including
 concurrent writes on both sides.
 

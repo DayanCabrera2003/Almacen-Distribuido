@@ -157,6 +157,39 @@ would not be (see section 12).
 The gRPC port is not published to the host in the deployment: only nodes speak
 it, inside the Docker network.
 
+### Connections that die silently
+
+Each node keeps one long-lived gRPC channel per peer
+(`almacen/cluster/channels.py`). A channel reconnects by itself when its
+connection is closed, but nothing closes a connection whose other end simply
+vanished: a peer that comes back at a different address (a container recreated
+or reattached to the network gets a new IP), or packets dropped on the way. The
+socket stays open on this side, TCP keeps retransmitting into it for around
+fifteen minutes, and until then every RPC to that peer is sent into it and
+times out — even though the peer is up, every other node reaches it, and the
+peer's own outgoing gossip makes it look alive.
+
+Channels therefore send HTTP/2 keepalive pings every 5 s, also between calls,
+and tear down a connection whose ping goes unanswered for 5 s; the next call
+opens a new connection and resolves the peer's name again. The generic gRPC
+ping timeout (one minute by default) is lowered to the same 5 s, because a
+keepalive ping that falls due while another ping is unanswered waits on that
+one instead. Servers accept pings at that rate without treating them as abuse.
+Measured on the Docker deployment: after moving a node to a new IP, its peers
+reached it again within about 20 s, where without keepalive they had not after
+four minutes. `tests/integration/rpc/test_dead_transport.py` reproduces the
+silent failure in process with a proxy that stops forwarding on open
+connections.
+
+A channel to a peer that is down waits between reconnection attempts, and
+gRPC's default lets that wait grow to two minutes — so a peer back from a long
+outage could stay unreachable from here for up to that long after returning
+(measured: 11 s after a 60 s outage). The wait is capped at 2 s. Attempts are
+made only when a call needs the channel, and calls to dead peers are already
+limited to one probe per gossip tick (section 10), so the cap is cheap; with
+it, a peer was reachable again 1 s after returning from outages of 10, 60 and
+150 s.
+
 ## 5. Data model: stable identity vs content hash
 
 ```
@@ -417,7 +450,12 @@ path segment and the query — and lives in one place, `almacen/domain/tags.py`:
 
 - surrounding whitespace is stripped (inner spaces are kept);
 - the result must be non-empty, contain no comma and no control character
-  (newline, tab, NUL, ...), and be at most 128 characters long.
+  (newline, tab, NUL, ...), and be at most 128 characters long;
+- nothing else is changed, so tags are case-sensitive: `Foto` and `foto` are
+  two different tags, and a query must name the one stored. Folding case would
+  mean choosing a Unicode case-folding rule and applying it on every input
+  path; keeping tags exactly as written is the simpler contract, and it is the
+  one queries already rely on.
 
 A tag that breaks the rule is answered with `422` and the reason; a request
 carrying several tags is rejected as a whole. In a comma-separated list an empty

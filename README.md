@@ -157,7 +157,11 @@ Give the cluster a moment before the first request.
 The commands above shorten the gossip interval to 2s, the suspicion timeout to
 6s and the grace TTL to 20s, so reconciliation and garbage collection are
 observable within a demo session rather than on the production schedule. The
-20s TTL is a **demo value only** — see the warning under Status.
+20s TTL is a **demo value only** — see the warning under Status. In particular,
+a file deleted during a partition comes back when it heals, because detecting
+the partition alone takes about 20s; to demonstrate deletes across a partition,
+start the cluster with a longer TTL (e.g. `ALMACEN_GRACE_TTL_SECONDS=120`), as
+[docs/deployment.md](docs/deployment.md#6-inject-a-partition) explains.
 
 ### Demonstrating a partition
 

@@ -7,6 +7,7 @@ from datetime import timedelta
 
 import grpc
 
+from almacen.cluster.channels import SERVER_KEEPALIVE_OPTIONS
 from almacen.cluster.membership import Membership
 from almacen.rpc import cluster_pb2_grpc, replication_pb2_grpc
 from almacen.rpc.cluster_servicer import ClusterServicer
@@ -44,7 +45,10 @@ def build_server(
     `grace_ttl` is the node's GC grace TTL; see ClusterServicer for why the
     servicer needs it.
     """
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=max_workers))
+    server = grpc.server(
+        futures.ThreadPoolExecutor(max_workers=max_workers),
+        options=SERVER_KEEPALIVE_OPTIONS,
+    )
     replication_pb2_grpc.add_ReplicationServicer_to_server(
         ReplicationServicer(blob_store), server
     )
