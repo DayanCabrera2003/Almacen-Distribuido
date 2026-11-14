@@ -30,3 +30,6 @@ data/
 
 # DAA notes live in the project root, outside this repo
 DAA/
+
+# Working notes kept outside the product
+docs/superpowers/
