@@ -450,7 +450,12 @@ path segment and the query — and lives in one place, `almacen/domain/tags.py`:
 
 - surrounding whitespace is stripped (inner spaces are kept);
 - the result must be non-empty, contain no comma and no control character
-  (newline, tab, NUL, ...), and be at most 128 characters long.
+  (newline, tab, NUL, ...), and be at most 128 characters long;
+- nothing else is changed, so tags are case-sensitive: `Foto` and `foto` are
+  two different tags, and a query must name the one stored. Folding case would
+  mean choosing a Unicode case-folding rule and applying it on every input
+  path; keeping tags exactly as written is the simpler contract, and it is the
+  one queries already rely on.
 
 A tag that breaks the rule is answered with `422` and the reason; a request
 carrying several tags is rejected as a whole. In a comma-separated list an empty
