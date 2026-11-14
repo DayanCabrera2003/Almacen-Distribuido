@@ -16,7 +16,7 @@ class ReplicatedMetadataStore:
     Implemented as a decorator rather than as calls sprinkled through the
     routers: there are five mutation sites, and wrapping the store means none of
     them can forget to replicate. Reads need no cluster involvement because
-    every node holds a full metadata replica (spec §4).
+    every node holds a full metadata replica (docs/architecture.md §4).
     """
 
     def __init__(self, local: MetadataStore, replicator: MetadataReplicator) -> None:

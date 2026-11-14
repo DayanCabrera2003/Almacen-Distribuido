@@ -1,5 +1,5 @@
 # almacen/cluster/conflicts.py
-"""Surfacing concurrent updates before they are merged (spec §9)."""
+"""Surfacing concurrent updates before they are merged (docs/architecture.md §8)."""
 from __future__ import annotations
 
 from almacen.domain.file_record import FileRecord

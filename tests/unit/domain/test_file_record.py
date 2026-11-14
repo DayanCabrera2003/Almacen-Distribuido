@@ -103,7 +103,7 @@ def test_a_mutation_from_another_node_advances_only_that_component():
 
 
 def test_tag_occurrences_use_the_vector_clock_as_their_counter():
-    # Spec §6: one counter source, not two. Two adds of the same tag from the
+    # One counter source, not two. Two adds of the same tag from the
     # same node must still be distinguishable occurrences.
     record = FileRecord.new(name="a.txt", content_hash="h", node_id=NODE)
     record.add_tag("x", NODE)
@@ -149,7 +149,7 @@ def test_merge_keeps_the_causally_newer_value():
 
 
 def test_a_delete_outlasts_a_concurrent_edit():
-    # Spec §6: a non-delete edit never writes the tombstone field, so it cannot
+    # A non-delete edit never writes the tombstone field, so it cannot
     # produce a competing timestamp for it.
     base = FileRecord.new(name="a.txt", content_hash="h", node_id="node1")
     deleting, editing = base.copy(), base.copy()

@@ -45,7 +45,7 @@ class FileRecord:
     # bump it and the OR-Set carries no timestamps of its own.
     updated_at: datetime = field(default_factory=_utcnow)
 
-    # ---- read interface: unchanged from Phase 2 ----
+    # ---- read interface ----
 
     @property
     def name(self) -> str:
@@ -108,9 +108,10 @@ class FileRecord:
 
     def add_tag(self, tag: str, node_id: str) -> None:
         counter = self._touch(node_id)
-        # The vector clock is the single counter source (spec §6): the same
-        # value identifies this mutation and tags this occurrence, so two adds
-        # of the same tag from the same node stay distinguishable.
+        # The vector clock is the single counter source (docs/architecture.md
+        # §8): the same value identifies this mutation and tags this
+        # occurrence, so two adds of the same tag from the same node stay
+        # distinguishable.
         self.tag_set.add(tag, node_id, counter)
 
     def remove_tag(self, tag: str, node_id: str) -> None:
@@ -133,9 +134,9 @@ class FileRecord:
           ranks, and `merged` stops being commutative — the two nodes that see
           them in opposite orders disagree forever;
         - a delete issued on a node whose clock lags loses to the record's own
-          earlier state, and the file is resurrected (spec §6 claims delete
-          always wins, which only holds if clocks are monotone across nodes —
-          this is what makes that claim true here);
+          earlier state, and the file is resurrected (docs/architecture.md §8
+          claims delete always wins, which only holds if clocks are monotone
+          across nodes — this is what makes that claim true here);
         - a write made *after* observing a future-dated remote write loses to
           it, so the user's change vanishes with no error.
 
@@ -187,7 +188,10 @@ class FileRecord:
         )
 
     def is_concurrent_with(self, other: "FileRecord") -> bool:
-        """Whether neither copy has seen everything the other has (spec §6)."""
+        """Whether neither copy has seen everything the other has.
+
+        See docs/architecture.md §8.
+        """
         return self.vector_clock.concurrent_with(other.vector_clock)
 
     def copy(self) -> "FileRecord":

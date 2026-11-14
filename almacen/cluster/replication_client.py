@@ -1,5 +1,8 @@
 # almacen/cluster/replication_client.py
-"""Orchestrates content writes and reads across the cluster (spec §8)."""
+"""Orchestrates content writes and reads across the cluster.
+
+See docs/architecture.md §7.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -69,10 +72,11 @@ class ReplicationClient:
         # Every replica is attempted and waited for, and only then is W
         # evaluated — rather than acknowledging the client as soon as the W-th
         # ack arrives. Early acknowledgement is faster and is the Dynamo
-        # behaviour, but it is only correct once something finishes or repairs
-        # the replicas still in flight, which is Phase 4's anti-entropy. Doing it
-        # now would mean accepting writes that nothing ever completes, so a blob
-        # could sit below R replicas forever with nothing noticing.
+        # behaviour, but it leaves the replicas still in flight to be completed
+        # later by anti-entropy's blob catch-up, on the gossip schedule. Waiting
+        # for all of them instead means that when the client is answered, every
+        # reachable replica already holds the blob, at the cost of a write
+        # taking as long as its slowest replica (bounded by the RPC timeout).
         #
         # Replicas declared dead are held back: attempting them costs a full RPC
         # timeout each and usually ends as a missing acknowledgement anyway. They
@@ -99,7 +103,7 @@ class ReplicationClient:
             )
             # The replicas that did accept the write keep their copy, and no
             # metadata will ever point at it. Those bytes are unreferenced until
-            # Phase 5's reference-counting GC collects them; rolling them back
+            # the reference-counting GC (`gc.py`) collects them; rolling them back
             # here would need its own quorum to be reliable, and would fail in
             # exactly the situation that triggered this path.
             raise QuorumNotReached(

@@ -1,15 +1,13 @@
 # Project Context — Tag-Based Distributed File Store
 
 This document preserves the original assignment brief and the early framing that
-led to the architecture, so any future session can pick up the project without
-re-deriving context.
+led to the architecture.
 
-**It is no longer the source of truth for the design.** That is
-`docs/superpowers/specs/2026-09-28-tag-based-distributed-store-design.md`, which
-is approved and supersedes every design statement below. Where the two disagree,
-the spec wins. What is kept here is the brief (verbatim, as the requirement of
-record) and the reasoning behind the earliest decisions, which the spec states as
-conclusions without re-arguing them.
+**It is not the source of truth for the design.** That is
+[architecture.md](architecture.md), which describes the system as built and
+supersedes every design statement below. Where the two disagree, architecture.md
+wins. What is kept here is the brief (verbatim, as the requirement of record)
+and the reasoning behind the earliest decisions.
 
 ## Assignment brief (original, verbatim)
 
@@ -43,7 +41,7 @@ conclusions without re-arguing them.
 > - Investigación sobre sistemas de archivos semánticos o basados en etiquetas:
 >   referencia histórica para organización centrada en metadatos.
 
-## Project framing (from brainstorming)
+## Project framing
 
 - **Quality bar**: serious/portfolio-grade, not a minimal course demo. Should hold
   up as a real design, even though scope is scaled to one developer.
@@ -52,8 +50,8 @@ conclusions without re-arguing them.
 - **Deployment/demo environment**: Docker — each node is a container started
   by hand with `docker run` (the course forbids docker-compose; see
   `docs/deployment.md`);
-  cluster simulated locally, with network partitions injectable (e.g. via
-  `tc`/`iptables` or a proxy like toxiproxy) between containers.
+  cluster simulated locally, with partitions injected by disconnecting
+  containers from the Docker network.
 
 ## Architecture decisions made so far
 
@@ -113,26 +111,16 @@ Gossip protocol, SWIM-inspired but simplified, implemented by hand on top of gRP
 component in its own right): periodic heartbeats, suspicion before declaring a
 node dead, propagation of membership changes via gossip.
 
-## Design questions that were open here — and where they were settled
+## Where each early question was settled
 
-Every item this document once listed as undecided is now resolved in the approved
-spec. Kept as an index so the reasoning is findable rather than re-derived:
-
-| Question | Settled in |
+| Question | Settled in [architecture.md](architecture.md) |
 | --- | --- |
-| Local persistence for blobs and metadata | spec §7 — flat filesystem for blobs, SQLite in WAL mode for metadata |
-| Placement and replication parameters | spec §2 and §8 — HRW over `content_hash`, N=5, R=3, W=2 |
-| Concurrency and conflict resolution | spec §9 — OR-Set for tags, LWW-register for name/content_hash/tombstone |
-| Causality tracking | spec §6 — one vector clock per `FileRecord`, not per field |
-| Deletion semantics | spec §10 — tombstones, grace TTL, reference-counted blob GC |
-| Anti-entropy mechanics | spec §11 — push-pull gossip of `file_id → vector_clock` digests; Merkle diffing deferred |
-| Tech stack | spec §13 |
-| Repository structure | spec §14 |
-| Testing and observability | spec §13 and §16 (phase 6) |
-| Phased roadmap | spec §16 — six phases |
-
-## Status
-
-The design phase is complete; implementation is under way, one spec phase at a
-time. Plans live in `docs/superpowers/plans/`. See `README.md` for what currently
-works and how to run it.
+| Local persistence for blobs and metadata | §4 — flat filesystem for blobs, SQLite in WAL mode for metadata |
+| Placement and replication parameters | §6 and §7 — HRW over `content_hash`, N=5, R=3, W=2 |
+| Concurrency and conflict resolution | §8 — OR-Set for tags, LWW-register for name/content_hash/tombstone |
+| Causality tracking | §8 — one vector clock per `FileRecord`, not per field |
+| Deletion semantics | §9 — tombstones, grace TTL, reference-counted blob GC |
+| Anti-entropy mechanics | §11 — push-pull gossip of `file_id → vector_clock` digests; Merkle diffing deferred |
+| Membership and failure detection | §10 — SWIM-style suspicion and refutation |
+| Consistency and durability of content vs metadata | §13 |
+| Code layout | §17 |

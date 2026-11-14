@@ -5,8 +5,8 @@ requirement, exercised through real gRPC servers rather than by calling merge
 directly: what is under test is that the whole path — encode, send, decode,
 merge, persist — preserves the CRDT properties.
 
-Phase 2 would fail most of these: it overwrote the local record with whatever
-arrived, so the outcome depended on arrival order.
+Overwriting would fail most of these: replacing the local record with whatever
+arrives makes the outcome depend on arrival order.
 """
 from pathlib import Path
 
@@ -173,11 +173,11 @@ def test_a_concurrent_remove_and_add_of_the_same_tag_keeps_it(nodes):
 
 
 def test_delivery_order_does_not_change_the_outcome(nodes):
-    """The regression Phase 2 could not pass.
+    """The case an overwrite cannot pass.
 
     node3 receives the two updates in one order; node2 receives them in the
-    other. Under Phase 2's overwrite the later arrival won, so the two nodes
-    ended up with different tag sets. Under a merge they agree.
+    other. Under an overwrite the later arrival wins, so the two nodes
+    end up with different tag sets. Under a merge they agree.
     """
     stores, stubs = nodes
     base = FileRecord.new(

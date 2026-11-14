@@ -1,9 +1,9 @@
 """A node that missed updates while unreachable catches up once it can talk.
 
-This is the phase's reason to exist. Phase 3 made the merge correct but left
-delivery as a single best-effort push, so a node that was down for one write
-missed it permanently — making the convergence guarantee vacuous in exactly the
-situation it was built for.
+This is why anti-entropy exists. A correct merge is not enough if delivery is
+a single best-effort push: a node that was down for one write would miss it
+permanently — making the convergence guarantee vacuous in exactly the situation
+it was built for.
 
 A partition is simulated by stopping a node's gRPC server and restarting it on
 the same port: deterministic, fast, and it exercises the same code paths as a
@@ -129,7 +129,7 @@ def full_round(nodes, now=NOW) -> None:
 
 
 def test_a_write_made_while_a_node_was_away_reaches_it_on_healing(cluster):
-    """The regression Phase 3 could not pass."""
+    """The case a single best-effort push cannot handle."""
     nodes = cluster
     nodes["node3"].stop()
 

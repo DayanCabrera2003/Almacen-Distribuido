@@ -47,7 +47,7 @@ class Settings:
     node_id: str = DEFAULT_NODE_ID
     grpc_port: int = DEFAULT_GRPC_PORT
     # Every node in the cluster, including this one. Empty means "just me",
-    # which is how single-node development and the Phase 1 tests run.
+    # which is how single-node development and most tests run.
     peers: tuple[Peer, ...] = field(default_factory=tuple)
     replication_factor: int = 3
     write_quorum: int = 2

@@ -1,5 +1,5 @@
 # almacen/cluster/membership.py
-"""SWIM-style failure detection (spec §4), as a pure state machine.
+"""SWIM-style failure detection (docs/architecture.md §10), as a pure state machine.
 
 Every method takes `now` rather than reading a clock, so the whole protocol is
 testable without sleeping. The background loop in `gossip.py` is what supplies

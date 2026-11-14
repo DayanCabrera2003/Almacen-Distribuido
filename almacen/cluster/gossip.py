@@ -1,5 +1,8 @@
 # almacen/cluster/gossip.py
-"""One push-pull gossip round, and the loop that drives it (spec §11)."""
+"""One push-pull gossip round, and the loop that drives it.
+
+See docs/architecture.md §11.
+"""
 from __future__ import annotations
 
 import random
@@ -51,7 +54,7 @@ def gossip_once(
     """Run one push-pull exchange with `peer`. Returns whether it succeeded.
 
     Failure is reported, never raised. An unreachable peer is the normal case
-    this phase exists to handle, and the caller is a background thread: an
+    gossip exists to handle, and the caller is a background thread: an
     exception escaping here would stop that node gossiping for good, silently.
     """
     log = logger.bind(node_id=settings.node_id, peer=peer.node_id)
@@ -74,7 +77,7 @@ def gossip_once(
 
     # Everything below can fail too, and all of it runs on the gossip thread.
     # A decode error, or a peer that dies between answering the digest and
-    # receiving the pushes — the exact scenario this phase exists for — would
+    # receiving the pushes — the exact scenario gossip exists for — would
     # otherwise propagate out of the thread target.
     try:
         membership.merge(decode_membership(delta.membership), now)
@@ -161,7 +164,7 @@ class GossipLoop:
 
     Deliberately thin: it owns the clock and the peer choice and nothing else.
     All the protocol lives in `membership.py` and `reconciliation.py`, which take
-    time and peers as parameters — which is why none of this phase's tests need
+    time and peers as parameters — which is why none of the gossip tests need
     to sleep.
     """
 

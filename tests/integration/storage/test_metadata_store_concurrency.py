@@ -5,7 +5,7 @@ snapshot the caller read. Two callers that read the same snapshot and then write
 will each write their own version, and the second silently erases the first's
 change — a write this node already acknowledged with a 200.
 
-This is not the divergence CRDTs address in Phase 3: it happens on one node,
+This is not the divergence the CRDTs address: it happens on one node,
 with one database, and no replication involved. `mutate()` closes it by holding
 the store's lock across the whole read-modify-write.
 """
