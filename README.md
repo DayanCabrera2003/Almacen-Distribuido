@@ -1,16 +1,16 @@
 # Almacén Distribuido de Archivos Basado en Etiquetas
 
 Tag-based distributed file store. See [docs/architecture.md](docs/architecture.md)
-for the system as built, the design spec
-`docs/superpowers/specs/2026-09-28-tag-based-distributed-store-design.md` for the
-decisions behind it, and `docs/project-context.md` for the original assignment
-brief.
+for the system as built and the reasoning behind each decision,
+[docs/comparison.md](docs/comparison.md) for the comparison with CephFS, IPFS and
+semantic file systems, and [docs/project-context.md](docs/project-context.md) for
+the original assignment brief.
 
 ## Status
 
-All six phases are complete: deleted files and orphaned content are reclaimed
-without letting a node returning from a partition undo a delete, each node
-reports its view of the cluster and logs structured events, a command-line
+Every part of the design is implemented: deleted files and orphaned content are
+reclaimed without letting a node returning from a partition undo a delete, each
+node reports its view of the cluster and logs structured events, a command-line
 client operates the cluster, and seeded chaos tests check convergence under
 random partitions and crashes.
 
@@ -38,8 +38,8 @@ probe means *suspicion*, not death, and a node wrongly suspected refutes the
 claim rather than being evicted. Every few seconds each node runs a push-pull
 anti-entropy round with a couple of peers: they exchange a `file_id → vector
 clock` digest, transfer only the records that actually differ, and merge them
-with the Phase 3 CRDT merge. A node also fetches any blob it is an HRW replica
-for but does not hold, so content catches up along with metadata.
+with the CRDT merge described above. A node also fetches any blob it is an HRW
+replica for but does not hold, so content catches up along with metadata.
 
 The practical effect: a write made while a node is unreachable reaches it once
 the partition heals, rather than being lost forever.
@@ -78,12 +78,13 @@ record's tag state grows with every tag ever removed from it. Pruning safely
 needs every node to have observed the removal, which this design does not
 track.
 
-### Upgrading from Phase 2
+### Data from earlier versions
 
-The metadata schema changed incompatibly to store the CRDT state, and no
-migration is provided: a node's `ALMACEN_DATA_DIR` must be empty before it
-starts. Removing the node's volume (`docker volume rm almacen-nodeN-data`)
-empties it; see [docs/deployment.md](docs/deployment.md).
+The metadata schema changed incompatibly when CRDT state was added to it, and no
+migration is provided: a node whose `ALMACEN_DATA_DIR` holds data from before
+that change must start with it empty. Removing the node's volume
+(`docker volume rm almacen-nodeN-data`) empties it; see
+[docs/deployment.md](docs/deployment.md).
 
 ## Setup
 

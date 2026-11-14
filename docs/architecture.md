@@ -5,12 +5,9 @@ how data is identified and placed, what happens on every read and write, how
 replicas converge, how failures are detected and repaired, how deletion works,
 and — just as important — what the system does **not** guarantee.
 
-It complements, rather than replaces, the design spec
-(`docs/superpowers/specs/2026-09-28-tag-based-distributed-store-design.md`): the
-spec records the decisions and their rationale as they were made; this document
-describes the resulting system as one piece, and every statement in it is meant
-to match the code under `almacen/`. Where the implementation deliberately
-departs from the spec, this document says so.
+It is the design document of record: every decision is stated together with
+the reasoning and trade-offs behind it, and every statement is meant to match
+the code under `almacen/`.
 
 The comparison with CephFS, IPFS and semantic file systems requested by the
 assignment is in [comparison.md](comparison.md). How to deploy a cluster is in
@@ -507,7 +504,7 @@ other has?" exactly, and is used for two things:
   `gossip_once` (logged by the initiator, with the responder as `sender`).
 
 The clock deliberately does **not** take part in the merge. An earlier version
-of the spec let a dominating clock win outright; that rule breaks
+of the design let a dominating clock win outright; that rule breaks
 associativity (a merged clock can dominate a record it never descended from),
 so replicas receiving the same updates in different groupings would diverge.
 The useful part of that rule — a later write beats an earlier one — is already
@@ -598,10 +595,10 @@ only because demo partitions last seconds.
 
 ### Expired tombstones are not re-adopted
 
-This rule is not in the design spec; it was added after the steps above proved
-insufficient on their own. On a live five-node cluster the purged record kept
-coming back — never as a live file, but as a tombstone that bounced between
-nodes indefinitely. The cause is the order of a tick: each node gossips
+This rule was not part of the original design; it was added after the steps
+above proved insufficient on their own. On a live five-node cluster the purged
+record kept coming back — never as a live file, but as a tombstone that bounced
+between nodes indefinitely. The cause is the order of a tick: each node gossips
 *before* it collects, and nodes purge on their own ticks, so at any moment some
 have purged a given tombstone and some have not yet. To the digest comparison
 (section 11), a node that has purged the record is simply missing it, so a peer
@@ -811,7 +808,7 @@ this exchange on five nodes needed a median of about 12 rounds to converge a
 change and up to 23 in the worst of 200 trials. The tests therefore use a
 deterministic peer chooser rather than random rounds. The digest is
 O(number of records) per exchange even when nothing has changed; Merkle-tree
-digests, which make the steady state O(log n), are deferred (spec §11, §17).
+digests, which make the steady state O(log n), are deferred.
 
 ## 12. Guarantees — and what is not guaranteed
 
