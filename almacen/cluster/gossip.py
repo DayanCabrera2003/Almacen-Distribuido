@@ -1,5 +1,8 @@
 # almacen/cluster/gossip.py
-"""One push-pull gossip round, and the loop that drives it (spec §11)."""
+"""One push-pull gossip round, and the loop that drives it.
+
+See docs/architecture.md §11.
+"""
 from __future__ import annotations
 
 import random

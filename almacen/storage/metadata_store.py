@@ -274,7 +274,7 @@ class MetadataStore:
 
         Counts tombstoned records too: they still reference their content until
         they are purged, which is what makes a blob's retention two grace TTLs
-        rather than one (spec §10).
+        rather than one (docs/architecture.md §9).
         """
         with self._lock:
             return {

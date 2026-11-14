@@ -55,8 +55,11 @@ def get_local_metadata_store(request: Request) -> MetadataStore:
 def get_live_record(
     metadata_store: MetadataStoreLike, file_id: uuid.UUID
 ) -> FileRecord:
-    """Look up a file, raising 404 if it's missing or tombstoned (spec §10: a
-    tombstoned file is indistinguishable from an unknown one via the API)."""
+    """Look up a file, raising 404 if it's missing or tombstoned.
+
+    A tombstoned file is indistinguishable from an unknown one via the API
+    (docs/architecture.md §9).
+    """
     record = metadata_store.get(file_id)
     if record is None or record.tombstone:
         raise HTTPException(status_code=404, detail="file not found")

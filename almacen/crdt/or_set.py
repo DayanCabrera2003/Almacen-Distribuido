@@ -1,5 +1,5 @@
 # almacen/crdt/or_set.py
-"""Observed-Remove Set: the CRDT behind a file's tags (spec §9)."""
+"""Observed-Remove Set: the CRDT behind a file's tags (docs/architecture.md §8)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field

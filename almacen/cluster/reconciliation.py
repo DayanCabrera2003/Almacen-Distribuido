@@ -1,5 +1,8 @@
 # almacen/cluster/reconciliation.py
-"""Push-pull anti-entropy: deciding what two nodes owe each other (spec §11)."""
+"""Push-pull anti-entropy: deciding what two nodes owe each other.
+
+See docs/architecture.md §11.
+"""
 from __future__ import annotations
 
 import uuid

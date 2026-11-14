@@ -1,5 +1,5 @@
 # almacen/crdt/lww_register.py
-"""Last-writer-wins register for single-value fields (spec §9)."""
+"""Last-writer-wins register for single-value fields (docs/architecture.md §8)."""
 from __future__ import annotations
 
 from dataclasses import dataclass

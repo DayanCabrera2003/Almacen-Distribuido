@@ -1,5 +1,8 @@
 # almacen/cluster/metadata_replicator.py
-"""Pushes metadata records to every peer (spec §4: full metadata replication)."""
+"""Pushes metadata records to every peer.
+
+Metadata is replicated in full to every node; see docs/architecture.md §4.
+"""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +28,7 @@ class MetadataReplicator:
     """Best-effort push of a record to all peers.
 
     Deliberately best-effort: unlike content (where W acks are a durability
-    guarantee from spec §3), metadata replication failing must not turn a
+    guarantee, docs/architecture.md §13), metadata replication failing must not turn a
     successful local write into a client-visible error. A peer that misses a push
     diverges, and nothing here repairs it — that is exactly the gap Phase 4's
     push-pull anti-entropy closes.

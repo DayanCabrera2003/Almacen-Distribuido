@@ -1,4 +1,6 @@
-"""Deletion and garbage collection: tombstone purge and orphan blobs (spec §10).
+"""Deletion and garbage collection: tombstone purge and orphan blobs.
+
+See docs/architecture.md §9.
 
 The decisions are pure functions of the data and the time, so every rule is
 testable without a store or a clock.
@@ -73,8 +75,9 @@ def blobs_to_delete(
 ) -> BlobDecision:
     """Decide which local blobs to start, stop and finish collecting.
 
-    One mechanism covers both ways a blob is orphaned (spec §10): the record
-    pointing at it is purged, or a `PATCH` repoints that record elsewhere.
+    One mechanism covers both ways a blob is orphaned (docs/architecture.md
+    §9): the record pointing at it is purged, or a `PATCH` repoints that
+    record elsewhere.
     Either way its reference count reaches zero, and from then it waits one TTL.
 
     A blob that regains a referrer — identical bytes uploaded again, or

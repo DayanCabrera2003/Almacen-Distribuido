@@ -1,5 +1,8 @@
 # almacen/cluster/replication_client.py
-"""Orchestrates content writes and reads across the cluster (spec §8)."""
+"""Orchestrates content writes and reads across the cluster.
+
+See docs/architecture.md §7.
+"""
 from __future__ import annotations
 
 import hashlib

@@ -1,4 +1,4 @@
-"""GET /cluster/status: this node's view of the cluster (spec §12)."""
+"""GET /cluster/status: this node's view of the cluster (docs/architecture.md §15)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone

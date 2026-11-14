@@ -74,7 +74,7 @@ def test_ping_identifies_the_responding_node(stub):
 
 
 def test_a_genuine_conflict_is_logged_with_both_vector_clocks(stub, metadata_store):
-    """Spec §9 requires conflicts be surfaced, not silently resolved.
+    """Conflicts must be surfaced, not silently resolved.
 
     Last-writer-wins discards one of two concurrent writes. The vector clock is
     what tells a genuine conflict from a routine causally-newer update, and the
