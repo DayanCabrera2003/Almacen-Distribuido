@@ -181,6 +181,15 @@ four minutes. `tests/integration/rpc/test_dead_transport.py` reproduces the
 silent failure in process with a proxy that stops forwarding on open
 connections.
 
+A channel to a peer that is down waits between reconnection attempts, and
+gRPC's default lets that wait grow to two minutes — so a peer back from a long
+outage could stay unreachable from here for up to that long after returning
+(measured: 11 s after a 60 s outage). The wait is capped at 2 s. Attempts are
+made only when a call needs the channel, and calls to dead peers are already
+limited to one probe per gossip tick (section 10), so the cap is cheap; with
+it, a peer was reachable again 1 s after returning from outages of 10, 60 and
+150 s.
+
 ## 5. Data model: stable identity vs content hash
 
 ```

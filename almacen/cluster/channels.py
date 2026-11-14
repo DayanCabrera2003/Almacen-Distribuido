@@ -12,6 +12,14 @@ import grpc
 DEFAULT_KEEPALIVE_TIME_MS = 5_000
 DEFAULT_KEEPALIVE_TIMEOUT_MS = 5_000
 
+# Longest wait between reconnection attempts to a peer that is down. gRPC's
+# default grows the wait up to two minutes, so a peer back from a long outage
+# could stay unreachable from here for that long after it returned (measured:
+# 11 s after a 60 s outage, growing with the outage). Attempts are only made
+# when a call needs the channel, and the failure detector already limits calls
+# to dead peers to one probe per gossip tick, so a short cap costs little.
+MAX_RECONNECT_BACKOFF_MS = 2_000
+
 
 class ChannelPool:
     """Caches one long-lived gRPC channel per peer address.
@@ -52,6 +60,7 @@ class ChannelPool:
             # By default a client stops pinging after two pings with no data in
             # between, which would end keepalive on an idle connection.
             ("grpc.http2.max_pings_without_data", 0),
+            ("grpc.max_reconnect_backoff_ms", MAX_RECONNECT_BACKOFF_MS),
         ]
         self._channels: dict[str, grpc.Channel] = {}
         # Guards the dict: FastAPI serves sync handlers from a thread pool, so
