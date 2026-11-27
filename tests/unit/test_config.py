@@ -147,3 +147,35 @@ def test_rejects_non_positive_gc_parameters():
             Settings(
                 data_dir=Path("/tmp/b"), db_path=Path("/tmp/m.db"), **{field: value}
             )
+
+
+def test_transport_defaults_to_grpc_and_http_port_to_8000(tmp_path):
+    settings = Settings(data_dir=tmp_path, db_path=tmp_path / "m.db")
+    assert settings.transport == "grpc"
+    assert settings.http_port == 8000
+
+
+def test_an_unknown_transport_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="transport"):
+        Settings(data_dir=tmp_path, db_path=tmp_path / "m.db", transport="carrier-pigeon")
+
+
+@pytest.mark.parametrize("port", [0, -1, 65536])
+def test_an_out_of_range_http_port_is_rejected(tmp_path, port):
+    with pytest.raises(ValueError, match="http_port"):
+        Settings(data_dir=tmp_path, db_path=tmp_path / "m.db", http_port=port)
+
+
+def test_transport_and_http_port_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("ALMACEN_TRANSPORT", "ray")
+    monkeypatch.setenv("ALMACEN_HTTP_PORT", "8123")
+    settings = Settings.from_env()
+    assert settings.transport == "ray"
+    assert settings.http_port == 8123
+
+
+def test_peer_finds_a_node_by_id(tmp_path):
+    peers = (Peer("node1", "node1:50051"), Peer("node2", "node2:50051"))
+    settings = Settings(data_dir=tmp_path, db_path=tmp_path / "m.db", node_id="node1", peers=peers)
+    assert settings.peer("node2") == peers[1]
+    assert settings.peer("node9") is None

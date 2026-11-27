@@ -13,6 +13,10 @@ difference costs. Statements about the reference systems are limited to their
 published designs and documentation; the sources are listed at the end. For the
 design of this system itself, see [architecture.md](architecture.md).
 
+The last section compares the system with itself. The node-to-node plane can
+run on gRPC or on Ray, and the two deployments differ more in their failure
+model than in their code.
+
 ---
 
 ## Summary
@@ -357,6 +361,65 @@ complete:
 
 ---
 
+## 5. Symmetric gRPC vs head-based Ray
+
+The same nodes can be deployed with either of two node-to-node planes
+(architecture §18). The cluster logic is identical under both. What differs is
+the infrastructure underneath it, and that infrastructure brings its own
+failure model.
+
+| | **gRPC (default)** | **Ray** |
+| --- | --- | --- |
+| Control plane | None. Every node is a peer, and the peer list is static | The GCS on the head node: node table, actor directory, node health |
+| Finding a peer | `host:port` from the peer list, resolved by Docker DNS | Look up the actor named after the peer's node id, through the head |
+| Failure detection | This system's SWIM-style detector | Ray checks node health, and the same SWIM detector runs on top. Measured, Ray declared a partitioned node dead after about 63 s, and SWIM after 8.4 s |
+| Partition | Both sides keep accepting writes, and anti-entropy reconciles them on healing | The side without the head loses Ray, its node exits, and it rejoins after healing. A partition becomes a crash followed by a restart |
+| Single point of failure | None | The head. Losing it stops the Ray cluster |
+| Blob transfer | Streamed in 1 MiB chunks, no size bound | One Ray object per blob; the object store (100 MB here) is sized for blobs up to roughly that size |
+| Memory per node (measured) | Not a constraint at this scale | About 570 MiB for the head and 310 MiB per worker |
+| Image | 302 MB | 652 MB |
+
+### What Ray gives for free
+
+- **Discovery by name.** A node reaches a peer by asking for the actor named
+  after it. A restarted node registers again under the same name, wherever its
+  address ended up. Under gRPC, the same robustness took keepalive and a cap on
+  reconnection backoff (architecture §4).
+- **Serialization.** Protobuf messages and blob bytes are passed as call
+  arguments. There is no streaming protocol to write and no message size limit
+  to chunk around.
+- **Process supervision.** The actor belongs to the launcher and dies with it,
+  and Ray notices when a node or an actor disappears. A dead actor surfaces as
+  an error on the next call to it, not as a silently dead connection.
+
+### What it costs
+
+- **A single point of failure.** The design was symmetric on purpose
+  (architecture §4, "Why one node type"): any node can serve any request, and
+  no node is special. Ray brings back a special node. Ray can make the GCS
+  fault-tolerant, but only with an external Redis, which would be a second
+  stateful service to deploy and operate.
+- **Partition behaviour.** The assignment asks for writes during a partition to
+  be reconciled after it heals. Under gRPC, both sides of a partition keep
+  writing. Under Ray, only the side with the head keeps serving. Reconciliation
+  still happens when the removed node rejoins with what is on its volume, but
+  there are never concurrent writes on both sides. This is closer to what
+  CephFS does (section 1): the minority stops instead of diverging.
+- **Memory and image size.** Each node runs Ray's raylet and object store, and
+  the head also runs the GCS. That is several hundred MiB per node, and twice
+  the image size, for a store whose own process is small.
+- **Detection stays this system's job.** Ray's health check is tuned for
+  compute clusters, where removing a node about a minute after it disappears is
+  acceptable. A storage write path needs to stop waiting on a peer within
+  seconds, so the system still runs its own failure detector on top of Ray.
+
+For these reasons gRPC stays the default. The Ray deployment shows that the
+algorithms do not depend on the plane: the CRDTs, the quorum, SWIM and
+anti-entropy converge in the same way over either. It also shows exactly what
+the head-based plane trades away for the conveniences above.
+
+---
+
 ## Sources
 
 - S. A. Weil, S. A. Brandt, E. L. Miller, D. D. E. Long, C. Maltzahn. *Ceph: A
@@ -385,3 +448,7 @@ complete:
   Infection-style Process Group Membership Protocol.* DSN 2002.
 - M. Shapiro, N. Preguiça, C. Baquero, M. Zawirski. *Conflict-free Replicated
   Data Types.* SSS 2011.
+- P. Moritz et al. *Ray: A Distributed Framework for Emerging AI
+  Applications.* OSDI 2018.
+- Ray documentation: actors, named actors, scheduling strategies, GCS fault
+  tolerance and the memory monitor (docs.ray.io).

@@ -206,3 +206,177 @@ with a higher `incarnation` after it restarts and gossips again.
 
 Removing the volumes erases all stored data. Leave them in place to restart the
 cluster later with its state.
+
+## 10. Running on Ray
+
+The same nodes can talk to each other through Ray actors instead of gRPC
+(architecture §18). The steps differ from the sections above in four ways:
+
+- the image is built with Ray in it;
+- one node is the Ray head;
+- each container joins the Ray cluster before it starts the node;
+- containers get memory limits, because Ray adds several processes per node.
+
+The network (section 2) and the REST API (section 5) are unchanged.
+
+### Build the Ray image
+
+    docker build -f docker/Dockerfile --build-arg EXTRAS=ray -t almacen:ray .
+
+`EXTRAS=ray` installs the optional `ray` dependency group. Without it, the same
+Dockerfile builds the gRPC-only image of section 1. Ray roughly doubles the
+image: `almacen:ray` is 652 MB, `almacen:latest` 302 MB. The image's default
+command still starts a gRPC node. Passing `ray-entrypoint.sh` as the command
+runs it on Ray instead.
+
+### Start the nodes
+
+These commands use the names of sections 4 to 9: containers `node$i`, volumes
+`almacen-node$i-data` and ports `800$i`. A gRPC cluster started from those
+sections must be torn down first (section 9). To run both side by side, rename
+the Ray cluster's containers, volumes and ports (the measured run below used
+`rnode$i` and ports `810$i`), and change `RAY_HEAD_ADDRESS` and `ALMACEN_PEERS`
+to match.
+
+A three-node cluster, with node1 as the head:
+
+    PEERS="node1@node1:0,node2@node2:0,node3@node3:0"
+
+    for i in 1 2 3; do
+      MEM=700m; HEAD=0
+      [ $i = 1 ] && MEM=1g && HEAD=1
+      docker run -d --init \
+        --name node$i \
+        --hostname node$i \
+        --network almacen-net \
+        -p 800$i:8000 \
+        --memory=$MEM --shm-size=128m \
+        -v almacen-node$i-data:/data \
+        -e RAY_HEAD=$HEAD \
+        -e RAY_HEAD_ADDRESS=node1:6379 \
+        -e ALMACEN_TRANSPORT=ray \
+        -e ALMACEN_NODE_ID=node$i \
+        -e ALMACEN_PEERS="$PEERS" \
+        -e ALMACEN_REPLICATION_FACTOR=3 \
+        -e ALMACEN_WRITE_QUORUM=2 \
+        -e ALMACEN_GOSSIP_INTERVAL_SECONDS=2 \
+        -e ALMACEN_SUSPICION_TIMEOUT_SECONDS=6 \
+        -e ALMACEN_GRACE_TTL_SECONDS=20 \
+        almacen:ray ray-entrypoint.sh
+    done
+
+For five nodes, add `node4` and `node5` to `PEERS` and loop over `1 2 3 4 5`.
+
+Under Ray, a node finds a peer by its node id, which is the name of the peer's
+actor. The `host:port` part of each `ALMACEN_PEERS` entry is therefore unused,
+and `:0` makes that visible. The entry must still be present, and the list must
+still be identical on every node: it is the set of nodes that placement ranks.
+
+Workers do not need the head to be up first. `ray-entrypoint.sh` retries
+joining every 2 s and prints `waiting for the Ray head at node1:6379` until the
+head answers. A node is up when its launcher logs `node_actor_ready`:
+
+    for i in 1 2 3; do docker logs node$i 2>&1 | grep node_actor_ready; done
+
+What the new flags and variables decide:
+
+| Flag / variable | Why |
+| --- | --- |
+| `almacen:ray ray-entrypoint.sh` | Replaces the image's default command. The script starts Ray on this container (as the head, or joining the head) and then runs `python -m almacen.ray_launcher`, which creates the node's actor and watches it |
+| `-e RAY_HEAD=1` (node1 only) | Runs `ray start --head` on port 6379. The head holds Ray's control state (GCS), so there must be exactly one. It is also the only node passed `--include-dashboard=false`, because worker nodes refuse that flag |
+| `-e RAY_HEAD_ADDRESS=node1:6379` | Where workers join. This is also the entry point's default |
+| `RAY_AUTH_MODE` (not set above) | Ray 2.60 turns on token authentication by default, and each container would generate its own token, so workers could not join. The entry point sets it to `disabled` unless you set a mode. **This is acceptable only on a private network.** Anyone who can reach port 6379 can then run code on every node. Port 6379 is not published here, and `almacen-net` is local to the host. Do not deploy it this way across an untrusted network |
+| `RAY_OBJECT_STORE_BYTES` (not set above) | Size of Ray's object store per node. Default 100000000 (100 MB), kept small because nodes exchange blobs and records, not datasets. A blob travels between nodes as one Ray object, so the store is sized for files up to roughly this size; larger files were not tested |
+| `-e ALMACEN_TRANSPORT=ray` | Peers are reached through their actors, and no gRPC server is started. The launcher refuses to run without it (exit code 2, event `wrong_transport`) |
+| `ALMACEN_HTTP_PORT` (not set above) | Port the actor serves the REST API on inside the container. Default 8000, matching `-p 800$i:8000` |
+| `--memory=1g` (head), `--memory=700m` (workers) | Caps each container. Ray's memory monitor kills worker processes when usage reaches 95% of the container's limit. If `docker stats` shows a node close to its limit, raise it |
+| `--shm-size=128m` | Ray's object store lives in shared memory (`/dev/shm`). Docker's default of 64 MB is too small for it |
+| `--init` | Runs a minimal init as PID 1. It reaps Ray's orphaned child processes, which Python as PID 1 would not, and forwards `docker stop`'s signal to the launcher |
+
+### Sizing a cluster
+
+`ALMACEN_WRITE_QUORUM=2` needs at least three nodes to survive one failure. With
+two nodes, a blob has only two replicas, and W=2 needs both, so a single node
+down blocks uploads. That is why the two-node walk-through below uses W=1.
+
+Memory measured with `docker stats` on the walk-through below: about 570 MiB
+for the head and about 310 MiB per worker. A three-node cluster therefore uses
+about 1.2 GiB, and a five-node cluster about 1.8 GiB. The limits above add up
+to 2.4 GB and 3.8 GB respectively. Check `free -h` before starting a cluster.
+
+### Use it, read its logs
+
+Requests are the same as in section 5, on ports 8001 onwards.
+
+`docker logs` interleaves two sources. The launcher's own events
+(`node_actor_ready`, `stale_node_actor_killed`, `node_actor_lost`,
+`node_stopped`) are plain JSON lines. Everything the node itself logs comes
+from inside the actor, and Ray forwards it with a prefix such as
+`(NodeActor pid=123)` before each JSON object. To filter as in section 5,
+strip the prefix first:
+
+    docker logs -f node1 2>&1 | sed 's/^([^)]*) //' | grep member_state_changed
+
+### Stop a node, lose the head
+
+    docker stop -t 20 node2
+    docker start node2
+
+On `docker stop`, the launcher asks the actor to shut down. HTTP stops, gossip
+stops and the stores are closed, all within a few seconds; the measured clean
+stop took 1.9 s. `-t 20` gives Ray's own processes room beyond Docker's default
+10 s before the container is killed. On `docker start`, the launcher removes
+any actor left over from the previous run that still holds the name, and then
+registers a new one.
+
+The head is different. **Stopping node1 stops the Ray cluster.** Workers can
+no longer look up peers, and each worker's launcher exits with a non-zero code
+once its local Ray processes give up on the head and its health check of its
+own actor fails. Bring the head back first (`docker start node1`), then
+`docker start` the workers that exited. This single point of failure does not
+exist in the gRPC deployment; architecture §18 explains why it is accepted.
+
+### Walk-through: a crash and a partition on two nodes
+
+The following was run and timed on a two-node cluster: a head and one worker,
+started with the loop above for `i in 1 2`, with `PEERS` listing two nodes,
+`ALMACEN_REPLICATION_FACTOR=2` and `ALMACEN_WRITE_QUORUM=1`. Gossip ran every
+2 s, the suspicion timeout was 6 s, and the RPC timeout was the default 5 s.
+Timings are measured from the command that caused them.
+
+1. **Replicate.** Upload on node1 (`curl -F file=@README.md -F tags=demo
+   http://127.0.0.1:8001/files`). The file is then listed and downloadable on
+   node2 (`http://127.0.0.1:8002/files?tags=demo`).
+2. **Crash the worker.** `docker stop -t 20 node2` (clean stop: 1.9 s). An
+   upload on node1 returns 201 in 0.03 s: node2 has no actor any more, so the
+   call to it fails at once instead of waiting out a timeout. In
+   `http://127.0.0.1:8001/cluster/status`, node2 is `suspect` after 1 s and
+   `dead` after 7 s.
+3. **Restart it.** `docker start node2`. The node logs `node_actor_ready`
+   9.5 s later. By 12.7 s it lists every file
+   and has fetched the blobs it missed (`blob_caught_up`).
+4. **Partition it.** `docker network disconnect almacen-net node2`. An upload on
+   node1 during the partition takes 5.04 s, one RPC timeout. node2 is still a
+   live replica in node1's view, so the write waits for it before W=1 is
+   evaluated. node1 marks node2 `suspect` at 7.2 s and `dead` at 8.4 s.
+   Meanwhile node2 cannot reach the head: its launcher logs `node_actor_lost`,
+   and the container exits with code 1 at 12.1 s. Ray's own health check on the
+   head declares node2's Ray node dead only at about 63.5 s. Unlike the gRPC
+   partition of section 6, the isolated side does not keep serving, so there
+   are no writes on both sides to reconcile.
+5. **Heal.** `docker network connect almacen-net node2 && docker start node2`.
+   The head still held node2's old actor, so the launcher kills it
+   (`stale_node_actor_killed`, 8.5 s). The new actor is ready at 9.4 s, node1
+   sees node2 `alive` at 11 s, and node2 has the blobs written during the
+   partition at 11.4 s (`blob_caught_up`). Both nodes then list the same files
+   and report the same record counts in `/cluster/status`.
+
+### Tear down
+
+Stop the workers before the head, so that each one stops cleanly:
+
+    docker stop -t 20 node2 node3
+    docker stop -t 20 node1
+    docker rm node1 node2 node3
+
+Remove the volumes as in section 9 if the data is no longer wanted.

@@ -92,9 +92,13 @@ that change must start with it empty. Removing the node's volume
     source .venv/bin/activate
     pip install -e ".[dev]"
 
+To also run nodes on Ray, or to run the Ray tests, install the `ray` extra:
+
+    pip install -e ".[dev,ray]"
+
 ## Run a single node
 
-    uvicorn almacen.main:app --reload
+    uvicorn almacen.main:create_app --factory --reload
 
 By default, data is stored under `./data` (override with the `ALMACEN_DATA_DIR`
 environment variable). Interactive API docs: http://127.0.0.1:8000/docs
@@ -107,8 +111,10 @@ Each node reads its configuration from the environment:
 | --- | --- | --- |
 | `ALMACEN_DATA_DIR` | `./data` | Holds `blobs/`, `metadata.db` and `gc_state.db` |
 | `ALMACEN_NODE_ID` | `node1` | This node's identity; must appear in `ALMACEN_PEERS` |
-| `ALMACEN_GRPC_PORT` | `50051` | Port for the internal node-to-node plane |
-| `ALMACEN_PEERS` | *(empty)* | `node_id@host:port,...` for every node **including this one**; empty means single-node |
+| `ALMACEN_GRPC_PORT` | `50051` | Port for the internal node-to-node plane (gRPC transport only) |
+| `ALMACEN_TRANSPORT` | `grpc` | Node-to-node plane: `grpc` or `ray`. See [Run on Ray](#run-on-ray) |
+| `ALMACEN_HTTP_PORT` | `8000` | Port the REST API is served on when the node is started by the Ray launcher. Under plain uvicorn, the port is uvicorn's `--port` |
+| `ALMACEN_PEERS` | *(empty)* | `node_id@host:port,...` for every node **including this one**; empty means single-node. Under Ray only the node ids are used |
 | `ALMACEN_REPLICATION_FACTOR` | `3` | R — replicas per blob |
 | `ALMACEN_WRITE_QUORUM` | `2` | W — replicas that must confirm a write |
 | `ALMACEN_RPC_TIMEOUT_SECONDS` | `5.0` | Ceiling on one replicated write against an unresponsive peer |
@@ -163,6 +169,22 @@ a file deleted during a partition comes back when it heals, because detecting
 the partition alone takes about 20s; to demonstrate deletes across a partition,
 start the cluster with a longer TTL (e.g. `ALMACEN_GRACE_TTL_SECONDS=120`), as
 [docs/deployment.md](docs/deployment.md#6-inject-a-partition) explains.
+
+### Run on Ray
+
+The node-to-node plane can run on Ray actors instead of gRPC, with
+`ALMACEN_TRANSPORT=ray`. The rest of the system is the same code. The image is
+built with `--build-arg EXTRAS=ray`, node1 is the Ray head, and each container
+runs `ray-entrypoint.sh`:
+
+    docker build -f docker/Dockerfile --build-arg EXTRAS=ray -t almacen:ray .
+
+The `docker run` loop, what each Ray flag does, memory sizing and a timed
+crash-and-partition walk-through are in
+[docs/deployment.md](docs/deployment.md#10-running-on-ray). How the transport
+works, and how the Ray head changes the failure model (a partition becomes a
+crash and a restart of the side without the head, and the head is a single
+point of failure), is in [docs/architecture.md](docs/architecture.md#18-running-on-ray).
 
 ### Demonstrating a partition
 
@@ -356,6 +378,12 @@ raise the `protobuf` floor in `pyproject.toml` to match.
 
     pytest -v
 
+The tests under `tests/integration/ray_transport/` carry the `ray` marker and
+start a local Ray instance. They are skipped when Ray is not installed. To skip
+them even when it is installed:
+
+    pytest -m "not ray"
+
 ### Chaos tests
 
 `tests/chaos/` drives an in-process five-node cluster — the real application,
@@ -451,21 +479,24 @@ shows the answering node's own view of the cluster; a node without the
 
     almacen/
       config.py          # node Settings: storage paths + static cluster membership
-      main.py            # FastAPI app factory; lifespan runs the gRPC server
+      main.py            # FastAPI app factory; lifespan runs the gRPC server (not under Ray)
+      ray_launcher.py    # container entry point under Ray: creates and watches the node's actor
       observability.py   # structlog configuration (JSON or console)
       domain/            # FileRecord entity and the tag rule, no I/O
       crdt/              # OrSet, LWWRegister, VectorClock — pure, no I/O
       storage/           # BlobStore (filesystem), MetadataStore (SQLite), TagIndex,
                          # BlobGCState (when each orphaned blob lost its last referrer)
       rpc/               # node-to-node gRPC: protos, generated stubs, servicers
+      transport/         # PeerTransport interface; gRPC and Ray implementations, node actor
       cluster/           # placement (HRW), replication, membership, gossip, anti-entropy, GC
       api/               # schemas, dependency providers, routers
       cli/               # almacen-cli: Typer commands over the REST API, node failover
-    docker/              # Dockerfile (one image: every node is the same kind)
+    docker/              # Dockerfile (one image: every node is the same kind; EXTRAS=ray adds Ray),
+                         # ray-entrypoint.sh (joins the Ray cluster, then starts the launcher)
     scripts/             # gen_protos.sh
     tests/
       unit/              # crdt, domain, config, placement, codec — no I/O
-      integration/       # storage, rpc, cluster, API, CLI
+      integration/       # storage, rpc, transport, cluster, API, CLI; ray_transport (marker `ray`)
       cluster/           # five-node end-to-end
       chaos/             # five nodes under random faults: harness + seeded runs
 
@@ -474,9 +505,9 @@ shows the answering node's own view of the cluster; a node without the
 - [docs/architecture.md](docs/architecture.md) — the system end to end: node
   anatomy, data model, placement, read/write paths, CRDT convergence,
   membership, anti-entropy, deletion and GC, consistency and durability of
-  content vs metadata, observability, the command-line client, and what is and
-  is not guaranteed.
+  content vs metadata, observability, the command-line client, what is and
+  is not guaranteed, and running the node-to-node plane on Ray.
 - [docs/comparison.md](docs/comparison.md) — comparison with CephFS, IPFS and
   semantic/tag-based file systems, as requested by the assignment.
 - [docs/deployment.md](docs/deployment.md) — deploying a cluster by hand with
-  `docker run`.
+  `docker run`, on gRPC or on Ray.

@@ -9,7 +9,6 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-import grpc
 import structlog
 
 from almacen.cluster.channels import ChannelPool
@@ -17,10 +16,9 @@ from almacen.cluster.membership import Membership, NodeState
 from almacen.cluster.placement import replica_set
 from almacen.config import Settings
 from almacen.observability import describe_error
-from almacen.rpc import replication_pb2 as pb
-from almacen.rpc import replication_pb2_grpc as pb_grpc
-from almacen.rpc.replication_servicer import CHUNK_SIZE
 from almacen.storage.blob_store import BlobStore
+from almacen.transport.base import PeerError, PeerTransport
+from almacen.transport.grpc_transport import GrpcTransport
 
 
 def _utcnow() -> datetime:
@@ -38,10 +36,14 @@ class ReplicationClient:
         blob_store: BlobStore,
         channels: ChannelPool | None = None,
         membership: Membership | None = None,
+        *,
+        transport: PeerTransport | None = None,
     ) -> None:
         self._settings = settings
         self._blob_store = blob_store
-        self._channels = channels or ChannelPool()
+        # `channels` is shorthand for a gRPC transport over that pool; the app
+        # passes `transport` explicitly so it can choose gRPC or Ray.
+        self._transport = transport if transport is not None else GrpcTransport(channels)
         # Optional so a client can run without failure detection; without it
         # every peer is treated as alive.
         self._membership = membership
@@ -166,15 +168,16 @@ class ReplicationClient:
         )
 
     def _put_remote(self, node_id: str, content: bytes, content_hash: str) -> bool:
-        address = self._settings.peer_address(node_id)
-        if address is None:
+        peer = self._settings.peer(node_id)
+        if peer is None:
             self._log.warning("blob_replica_unknown", replica=node_id)
             return False
         try:
-            stub = pb_grpc.ReplicationStub(self._channels.channel(address))
-            stub.PutBlob(_chunk(content, content_hash), timeout=self._settings.rpc_timeout_seconds)
+            self._transport.put_blob(
+                peer, content, content_hash, timeout=self._settings.rpc_timeout_seconds
+            )
             return True
-        except grpc.RpcError as error:
+        except PeerError as error:
             # Swallowed on purpose: a single failed replica is not a failed
             # write, it is one fewer acknowledgement. The quorum check decides.
             self._log.warning(
@@ -186,19 +189,14 @@ class ReplicationClient:
             return False
 
     def _get_remote(self, node_id: str, content_hash: str) -> bytes | None:
-        address = self._settings.peer_address(node_id)
-        if address is None:
+        peer = self._settings.peer(node_id)
+        if peer is None:
             return None
         try:
-            stub = pb_grpc.ReplicationStub(self._channels.channel(address))
-            received = b"".join(
-                chunk.data
-                for chunk in stub.GetBlob(
-                    pb.BlobRequest(content_hash=content_hash),
-                    timeout=self._settings.rpc_timeout_seconds,
-                )
+            received = self._transport.get_blob(
+                peer, content_hash, timeout=self._settings.rpc_timeout_seconds
             )
-        except grpc.RpcError as error:
+        except PeerError as error:
             self._log.info(
                 "blob_fetch_failed",
                 replica=node_id,
@@ -219,18 +217,3 @@ class ReplicationClient:
 def _matches(content: bytes, content_hash: str) -> bool:
     """Whether content actually hashes to the address it was stored under."""
     return hashlib.sha256(content).hexdigest() == content_hash
-
-
-def _chunk(content: bytes, content_hash: str):
-    if not content:
-        # An empty blob is still a blob. Without this, range() yields nothing and
-        # the receiver sees a stream with no chunks, which it cannot distinguish
-        # from a malformed request and therefore rejects — so every remote
-        # replica would refuse an empty file and the write quorum would fail.
-        yield pb.BlobChunk(content_hash=content_hash, data=b"")
-        return
-
-    for offset in range(0, len(content), CHUNK_SIZE):
-        yield pb.BlobChunk(
-            content_hash=content_hash, data=content[offset : offset + CHUNK_SIZE]
-        )

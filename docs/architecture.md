@@ -43,7 +43,7 @@ diverge, and the design has to state what a client can observe when it does
 | Failure detection | SWIM-style suspicion with incarnation-based refutation | 10 |
 | Repair | Push-pull gossip of `file_id → vector clock` digests, plus blob catch-up | 11 |
 | Deletion | Tombstones, grace TTL, reference-counted blob GC | 9 |
-| Interfaces | REST (FastAPI) for clients, gRPC between nodes | 4 |
+| Interfaces | REST (FastAPI) for clients; gRPC between nodes, or Ray actor calls with `ALMACEN_TRANSPORT=ray` | 4, 18 |
 | Deployment | One Docker image, one `docker run` per node, no orchestration file | 14 |
 | Observability | `GET /cluster/status` per node; structured (JSON) log events | 15 |
 | Client | `almacen-cli` over the REST API, failing over between nodes | 16 |
@@ -153,6 +153,11 @@ would not be (see section 12).
 
 The gRPC port is not published to the host in the deployment: only nodes speak
 it, inside the Docker network.
+
+gRPC is the default node-to-node plane, not the only one: the cluster logic
+reaches peers through a transport interface, and `ALMACEN_TRANSPORT=ray`
+replaces gRPC with calls between Ray actors (section 18). Everything else in
+this document holds for both.
 
 ### Connections that die silently
 
@@ -993,7 +998,8 @@ Both are "longest partition the deployment intends to survive".
 
 ## 14. Deployment model
 
-There is one image (`docker/Dockerfile`) because there is one kind of node. A
+There is one image (`docker/Dockerfile`) because there is one kind of node
+(built with or without Ray; see §18). A
 cluster is deployed by hand: `docker build`, `docker network create` (a
 user-defined bridge, so containers resolve each other by name), one named volume
 per node, and one `docker run` per node with its own `ALMACEN_NODE_ID` and the
@@ -1159,4 +1165,218 @@ raw API response instead of a table. `status` reports a node that does not serve
 | `almacen/cli/` | `almacen-cli`: Typer commands per resource, `NodeClient` with connection-only failover, output rendering |
 | `almacen/observability.py` | structlog and stdlib logging configuration (console or JSON) |
 | `almacen/config.py` | `Settings` from the environment |
-| `almacen/main.py` | Configures logging, wires one node together; the lifespan starts gRPC and then gossip, and stops them in reverse order |
+| `almacen/transport/` | `PeerTransport`, the five calls a node makes to a peer, and its two error kinds (`base.py`); the gRPC implementation (`grpc_transport.py`); the Ray implementation (`ray_transport.py`) and the actor that is one node under Ray (`ray_actor.py`); `build_transport`, which picks one from the settings (`factory.py`) |
+| `almacen/ray_launcher.py` | Container entry point under Ray: creates the node's actor on this container's Ray node, waits for it to serve HTTP, watches it, and stops it on `docker stop` |
+| `almacen/main.py` | Configures logging; `create_app` wires one node together over the chosen transport; the lifespan starts gRPC (not under Ray) and then gossip, and stops them in reverse order. No app is built at import time |
+
+## 18. Running on Ray
+
+The node-to-node plane can run on [Ray](https://www.ray.io/) instead of gRPC,
+chosen per cluster with `ALMACEN_TRANSPORT=ray` (the default is `grpc`). Only
+how one node reaches another changes. Storage, CRDTs, placement, the write
+quorum, membership, anti-entropy, garbage collection, the REST API and the CLI
+are the same code under both planes. This section covers how the two planes
+share that code, what a node looks like under Ray, and how Ray changes the
+failure model. How to deploy it is in [deployment.md](deployment.md), section
+"Running on Ray"; the two deployments are compared in
+[comparison.md](comparison.md).
+
+### One interface, two planes
+
+The cluster logic makes five kinds of call to a peer: store a blob, fetch a
+blob, push a record, ping, and run one gossip exchange. `PeerTransport`
+(`almacen/transport/base.py`) is exactly those five calls plus `close()`. The
+three callers (`ReplicationClient`, `MetadataReplicator` and the gossip loop)
+receive one transport from `create_app` and make no gRPC or Ray calls
+themselves.
+`build_transport` (`almacen/transport/factory.py`) picks the implementation
+from the settings. It imports Ray only when Ray is chosen, so Ray is an
+optional dependency (`pip install -e '.[ray]'`) and the gRPC image does not
+carry it.
+
+An interface was chosen over a second copy of the cluster code because the
+algorithms are what the project is about. With two copies, a fix to quorum
+handling or to gossip would have to be made twice, and the Ray deployment would
+demonstrate a different system from the one the tests check. Behind the
+interface, both planes carry the same protobuf messages: gRPC puts them on the
+wire, and Ray pickles them. The encoding code did not change. Each call takes an
+explicit timeout, because the dead-peer probe (section 10) uses a shorter one
+than every other call.
+
+| | gRPC (`grpc_transport.py`) | Ray (`ray_transport.py`) |
+| --- | --- | --- |
+| Blob transfer | Streamed in 1 MiB chunks | One actor call carrying the whole blob as one Ray object, so the object store (100 MB in the deployment) is sized for blobs up to roughly that size |
+| Records, ping, gossip | Unary RPCs | Actor method calls |
+| Finding a peer | `host:port` from `ALMACEN_PEERS`, one long-lived channel each | The actor named after the peer's node id, in the `almacen` namespace. The address in `ALMACEN_PEERS` is not used, but the list still defines the cluster for placement |
+| Deadline | gRPC deadline | `ray.get(..., timeout=...)` |
+| Server side | gRPC server started by the app's lifespan | No gRPC server. The node's actor answers the calls |
+
+### Two kinds of failure
+
+On failure, every transport method raises one of two exceptions, and nothing
+else. Both are subclasses of `PeerError`. No `grpc.RpcError` or Ray exception
+reaches the cluster logic.
+
+- **`PeerUnreachable`**: no considered answer arrived in time. The peer may be
+  down, partitioned or too slow, or it may have failed while handling the call.
+  Under gRPC this is every status except the two refusals below. Under Ray it
+  is a timeout (reported as `DEADLINE_EXCEEDED`), an actor that has died, no
+  live actor under the peer's name, a head that cannot be reached for the name
+  lookup, or an exception inside the peer's handler other than a deliberate
+  refusal.
+- **`PeerRejected`**: the peer answered and refused the request, for example a
+  blob whose bytes do not match its hash, or a blob it does not hold. Under
+  gRPC the servicers abort with `INVALID_ARGUMENT` or `NOT_FOUND`. Under Ray
+  the same servicers run unchanged, and the actor gives them a small call
+  context whose `abort()` raises `HandlerRejected`. Only that exception becomes
+  `PeerRejected` on the caller's side.
+
+The callers catch the base class, and that is what keeps a refused replica
+from failing an upload. A replica that refuses a blob is one fewer
+acknowledgement, and the quorum check decides (section 7), exactly as for a
+replica that is down. If a transport-specific exception escaped instead (a Ray
+`RayTaskError`, say), it would surface as a 500 from an upload that W other
+replicas had acknowledged.
+
+The cluster logic currently treats both subclasses alike. The split still
+matters for two reasons. The `error` field of the log says which kind of
+failure happened. And a handler that crashed is never mistaken for a refusal:
+a Ray handler crash counts as unreachable, as gRPC's `UNKNOWN` status does,
+because the peer did not reach a decision about the request.
+
+### The actor hosts the whole node
+
+Under Ray, each node is a named actor, `NodeActor` (`almacen/transport/ray_actor.py`).
+Ray runs an actor in a worker process of its own, not in the process that
+creates it. If the actor only answered peer calls while FastAPI ran in another
+process, the node would be split across two processes with two `Membership`
+instances. Incoming pings and gossip would update one of them, and the write
+path and outgoing gossip would read the other. Section 10 relies on there
+being exactly one. So the actor's constructor builds the app with
+`create_app(settings)` and serves it with uvicorn on a thread inside the
+actor. The HTTP API, the stores, the gossip loop and the peer calls then share
+one process and one `app.state`. Peer calls go through the existing
+`ReplicationServicer` and `ClusterServicer`, unchanged, via the small call
+context described above. Its `peer()` returns the sender's node id, which the
+conflict log records.
+
+The actor is declared with `num_cpus=0`, because it is placed by node
+affinity rather than by CPU accounting. It is also declared with
+`max_concurrency=16`: it is a threaded actor, so one slow peer call does not
+hold up every other call or HTTP request. The components it touches were
+already thread-safe, because gossip has always run on a thread of its own
+(section 8).
+
+The container's main process is the launcher (`almacen/ray_launcher.py`).
+`docker/ray-entrypoint.sh` first joins the container to the Ray cluster, then
+starts the launcher, which:
+
+1. connects to the local Ray node (`ray.init(address="auto")`);
+2. kills any actor still holding this node's name from a previous run. Ray
+   learns asynchronously that a previous owner died, so a quick restart can
+   find the name still taken (`stale_node_actor_killed`);
+3. creates the actor, pinned to this container's Ray node with a hard
+   `NodeAffinitySchedulingStrategy`. The actor binds the HTTP port this
+   container publishes and writes to this container's volume, so it must not
+   run anywhere else;
+4. waits until uvicorn is serving, which also means the lifespan has run, and
+   logs `node_actor_ready`;
+5. every 2 s, asks the actor whether it is still serving, with a 10 s timeout.
+
+The actor is not detached. It belongs to the launcher and ends when the
+launcher ends. On `docker stop`, the launcher asks the actor to shut down:
+uvicorn stops accepting requests and gives in-flight ones 5 s, and the
+lifespan stops gossip and closes the stores. Every step of that has a bound,
+and the bounds add up to less than the time Docker waits before killing the
+container.
+
+Three details of the launcher were found only by running it in Docker:
+
+- `ray.init` replaces the process's SIGTERM handler with Ray's own, which logs
+  the signal and kills the process. The launcher therefore installs its own
+  handler again after connecting. Otherwise `docker stop` would end the node
+  without closing its stores.
+- When its actor is lost, the launcher exits at once with `os._exit(1)`. A
+  normal exit runs `ray.shutdown`, which blocks on an unreachable head until a
+  TCP timeout, about two minutes. During that time a node already cut off from
+  the cluster would keep running.
+- `ray start` accepts `--include-dashboard` only on the head, so the entry
+  point passes it only there.
+
+### Handles: cached, and forgotten on failure
+
+`RayTransport` finds a peer with `ray.get_actor(node_id, namespace="almacen")`,
+a lookup that goes through the head, and caches the handle it gets back. A
+cached handle can outlive its actor. When a node restarts, it registers a new
+actor under the same name, and the old handle keeps failing. So any Ray error
+meaning the actor is gone evicts the handle, and the next call looks the name
+up again. A timeout does not evict the handle: like a gRPC deadline, it says
+the call was slow, not that the actor is gone. A refusal does not evict it
+either. When no actor holds the name, the result is `PeerUnreachable`, which is
+what the failure detector should see for a node that is down or still
+starting. This plays the role that keepalive plays for gRPC channels
+(section 4): both make sure that a peer that comes back is actually reached
+again. `tests/integration/ray_transport/` covers it: an actor is killed, calls
+to it are unreachable, and a new actor under the same name is reached through
+the same transport.
+
+### Failure model
+
+A Ray cluster is not symmetric. One node, the head, runs the GCS (Ray's global
+control service: the node table, the actor directory and node health), and
+every other node registers with it. In this deployment node1 is the head, and
+it is also an ordinary storage node. This changes what the failures of
+sections 10 and 11 look like.
+
+The table below gives timings measured on a two-node Docker cluster: a head
+and one worker, R=2, W=1, a 2 s gossip interval, a 6 s suspicion timeout and a
+5 s RPC timeout.
+
+| Failure | Under Ray | Measured |
+| --- | --- | --- |
+| A worker stops or crashes | Same as under gRPC. With its actor gone, no actor holds its name, so calls to it fail at once. SWIM suspects it and then declares it dead, and writes continue on the remaining replicas. On restart it registers a new actor under the same name, and anti-entropy catches it up | An upload on the other node took 0.03 s. The worker was suspect after 1 s and dead after 7 s. After `docker start`, it was ready in 9.5 s and had every file and blob in 12.7 s |
+| A worker is partitioned from the head | Converted into a crash of the side without the head, followed by a rejoin. The cut-off worker cannot reach the head, so its launcher's health check stops getting answers. The launcher logs `node_actor_lost` and the container exits. After the network is back, `docker start` brings the node back with its volume | During the cut, an upload took 5.04 s, because it waited one RPC timeout on the cut-off replica, which was not yet dead. The worker was suspect after 7.2 s and dead after 8.4 s. Its container exited with code 1 after 12.1 s. Ray's own health check declared the node dead only after about 63.5 s. After reconnecting and restarting, the stale actor was killed at 8.5 s, the node was ready at 9.4 s, it was seen alive at 11 s and had caught up on blobs at 11.4 s. Both nodes converged |
+| The head stops | The Ray cluster stops. Name lookups fail, the workers lose the GCS, and each worker's launcher exits when its health check fails. This is a single point of failure | Not measured |
+
+**Partitions.** Under gRPC, both sides of a partition keep accepting writes,
+and anti-entropy reconciles them when the partition heals (section 11). Under
+Ray, the side without the head stops serving, so there are never writes on both
+sides to reconcile. One guarantee of section 12 is weaker as a result. Metadata
+operations stay available on every running node, but a node partitioned from
+the head does not keep running. Convergence, durability and the absence of
+resurrection are not affected. A node removed this way rejoins with the state
+on its volume, which is the crash-and-restart case the design already handles,
+because merges are commutative and idempotent. The grace TTL condition is the
+same as for any outage: the node must be back before the TTL runs out.
+
+**Detection is still SWIM's.** Ray monitors node health, but its health check
+took about a minute to declare the partitioned node dead, where SWIM took
+8.4 s. The system therefore keeps its own failure detector on top of Ray
+rather than replacing it with Ray's node liveness. The write path and gossip
+use the same membership view under both planes.
+
+**The head is a single point of failure.** Ray can make the GCS
+fault-tolerant, but only by storing its state in an external Redis. That is a
+second stateful service to deploy, and it is out of scope here. This is the
+main cost of running on Ray, and it is why gRPC stays the default.
+
+### What does not change
+
+The following run on top of Ray exactly as they do on top of gRPC, because none
+of them depends on the plane:
+
+- CRDT merges;
+- rendezvous placement;
+- the W-of-R write and the hash-verified read;
+- SWIM membership, including the probe of dead peers;
+- push-pull anti-entropy and blob catch-up;
+- tombstones and reference-counted garbage collection;
+- the REST API and `almacen-cli`.
+
+Ray provides discovery of peers by name, serialization, and the processes that
+run each node. It does not decide what is replicated, who is alive or how
+replicas converge. The tests in `tests/integration/ray_transport/` (pytest
+marker `ray`, skipped when Ray is not installed) run real actors on a local Ray
+instance: a quorum upload readable from every node, refusals and timeouts
+mapped to the right error, a killed actor reached again after it returns, and
+gossip delivering a write a node missed.
