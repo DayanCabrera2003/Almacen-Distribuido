@@ -85,6 +85,11 @@ class RayTransport:
         except ValueError as error:
             # No live actor holds that name: the node is down or not up yet.
             raise PeerUnreachable(f"no actor named {peer.node_id}") from error
+        except (RayError, ConnectionError) as error:
+            # The lookup goes through the head; if the head cannot be reached,
+            # neither can the peer, as far as this node can tell. Callers only
+            # handle PeerError, so nothing else may escape.
+            raise PeerUnreachable(type(error).__name__) from error
         with self._lock:
             self._handles[peer.node_id] = handle
         return handle
