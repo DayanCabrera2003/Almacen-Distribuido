@@ -10,10 +10,11 @@ HEAD_ADDRESS="${RAY_HEAD_ADDRESS:-node1:6379}"
 export RAY_AUTH_MODE="${RAY_AUTH_MODE:-disabled}"
 # Small on purpose: nodes pass blobs and records, not large datasets, and the
 # demo runs several containers on one machine.
-RAY_OPTS="--num-cpus=1 --object-store-memory=${RAY_OBJECT_STORE_BYTES:-100000000} --include-dashboard=false --disable-usage-stats"
+RAY_OPTS="--num-cpus=1 --object-store-memory=${RAY_OBJECT_STORE_BYTES:-100000000} --disable-usage-stats"
 
 if [ "${RAY_HEAD:-0}" = "1" ]; then
-  ray start --head --port=6379 $RAY_OPTS
+  # The dashboard flag is accepted only on the head; workers refuse it.
+  ray start --head --port=6379 --include-dashboard=false $RAY_OPTS
 else
   until ray start --address="$HEAD_ADDRESS" $RAY_OPTS; do
     echo "waiting for the Ray head at $HEAD_ADDRESS"
