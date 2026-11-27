@@ -8,10 +8,12 @@ docs/deployment.md, "Running on Ray".
 """
 from __future__ import annotations
 
+import os
 import signal
 import sys
 import threading
 import time
+from typing import NoReturn
 
 import ray
 import structlog
@@ -99,7 +101,7 @@ def main() -> int:
             serving = ray.get(actor.alive.remote(), timeout=HEALTH_TIMEOUT_SECONDS)
         except RayError as error:
             log.error("node_actor_lost", node_id=settings.node_id, error=type(error).__name__)
-            return 1
+            _exit_without_ray_shutdown(1)
         if not serving:
             log.error("node_http_stopped", node_id=settings.node_id)
             return 1
@@ -107,6 +109,19 @@ def main() -> int:
     _shutdown(actor)
     log.info("node_stopped", node_id=settings.node_id)
     return 0
+
+
+def _exit_without_ray_shutdown(code: int) -> NoReturn:
+    """End the process at once, skipping the ray.shutdown that runs at exit.
+
+    The actor is usually lost because this container cannot reach the Ray
+    head. ray.shutdown then blocks on the unreachable head until a TCP timeout
+    (about two minutes), keeping a node that is already cut off from the
+    cluster running. The actor and Ray's processes end with the container.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 def _on_stop_signals(stop: threading.Event) -> None:
