@@ -160,6 +160,12 @@ def test_an_unknown_transport_is_rejected(tmp_path):
         Settings(data_dir=tmp_path, db_path=tmp_path / "m.db", transport="carrier-pigeon")
 
 
+@pytest.mark.parametrize("port", [0, -1, 65536])
+def test_an_out_of_range_http_port_is_rejected(tmp_path, port):
+    with pytest.raises(ValueError, match="http_port"):
+        Settings(data_dir=tmp_path, db_path=tmp_path / "m.db", http_port=port)
+
+
 def test_transport_and_http_port_come_from_the_environment(monkeypatch):
     monkeypatch.setenv("ALMACEN_TRANSPORT", "ray")
     monkeypatch.setenv("ALMACEN_HTTP_PORT", "8123")

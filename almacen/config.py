@@ -98,6 +98,8 @@ class Settings:
             )
         if self.gc_budget < 1:
             raise ValueError(f"gc_budget must be >= 1, got {self.gc_budget}")
+        if not 0 < self.http_port < 65536:
+            raise ValueError(f"http_port must be in 1..65535, got {self.http_port}")
         if self.transport not in TRANSPORTS:
             raise ValueError(
                 f"transport must be one of {TRANSPORTS}, got {self.transport!r}"
@@ -128,6 +130,7 @@ class Settings:
         return tuple(p for p in self.peers if p.node_id != self.node_id)
 
     def peer(self, node_id: str) -> Peer | None:
+        """The peer with this node id, or None if it is not in the cluster."""
         return next((p for p in self.peers if p.node_id == node_id), None)
 
     def peer_address(self, node_id: str) -> str | None:

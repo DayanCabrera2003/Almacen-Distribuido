@@ -16,7 +16,7 @@ from almacen.rpc import cluster_pb2 as cluster_pb
 class PeerError(Exception):
     """A call to a peer did not succeed. Callers catch this base class.
 
-    The message is a short reason ("UNAVAILABLE", "INVALID_ARGUMENT: ...") so
+    The message is a short reason, such as a status name (UNAVAILABLE), so
     that it can go straight into a log field.
     """
 
@@ -39,6 +39,12 @@ class HandlerRejected(Exception):
 
 
 class PeerTransport(Protocol):
+    """The calls one node makes to another.
+
+    On failure every method raises only `PeerUnreachable` or `PeerRejected`
+    (both `PeerError`); no transport-specific exception reaches the caller.
+    """
+
     def put_blob(
         self, peer: Peer, content: bytes, content_hash: str, *, timeout: float
     ) -> None: ...
