@@ -247,9 +247,10 @@ def test_get_blob_rejects_content_that_fails_its_hash_check(cluster, client_on):
 def test_put_blob_replicates_an_empty_blob(cluster, client_on):
     """An empty file is a legitimate file and must reach its replica set.
 
-    `_chunk` must emit one chunk for empty content: a stream with no chunks at
-    all is indistinguishable from a malformed request, and the servicer rejects
-    it, so every remote replica would refuse and the quorum would fail.
+    `grpc_transport._chunks` must emit one chunk for empty content: a stream
+    with no chunks at all is indistinguishable from a malformed request, and the
+    servicer rejects it, so every remote replica would refuse and the quorum
+    would fail.
     """
     nodes, peers = cluster
     client = client_on("node1")
