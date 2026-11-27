@@ -24,6 +24,7 @@ from almacen.transport.ray_actor import NodeActor
 from almacen.transport.ray_transport import NAMESPACE
 
 READY_TIMEOUT_SECONDS = 60.0
+READY_POLL_SECONDS = 0.5
 HEALTH_INTERVAL_SECONDS = 2.0
 HEALTH_TIMEOUT_SECONDS = 10.0
 STALE_NAME_WAIT_SECONDS = 10.0
@@ -56,6 +57,13 @@ def _evict_stale(name: str) -> None:
 
 def main() -> int:
     configure_logging_from_env()
+    # Installed before anything slow: `docker stop` can arrive while Ray
+    # connects or the actor starts, and the default SIGTERM action would kill
+    # this process without stopping the node cleanly.
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+
     settings = Settings.from_env()
     if settings.transport != "ray":
         log.error("wrong_transport", transport=settings.transport)
@@ -63,6 +71,10 @@ def main() -> int:
 
     ray.init(address="auto", namespace=NAMESPACE)
     _evict_stale(settings.node_id)
+    if stop.is_set():
+        # Nothing of this node exists yet, so there is nothing to stop.
+        log.info("node_stopped_during_startup", node_id=settings.node_id)
+        return 0
     # Pinned to this container's Ray node: the actor binds the HTTP port that
     # this container publishes, and its data directory is this container's volume.
     here = ray.get_runtime_context().get_node_id()
@@ -70,12 +82,13 @@ def main() -> int:
         name=settings.node_id,
         scheduling_strategy=NodeAffinitySchedulingStrategy(node_id=here, soft=False),
     ).remote(settings)
-    ray.get(actor.ready.remote(), timeout=READY_TIMEOUT_SECONDS)
+    if not _wait_ready(actor, stop):
+        # Stopped before the node finished starting; the actor may already
+        # hold the stores and the HTTP port, so it is still shut down.
+        _shutdown(actor)
+        log.info("node_stopped_during_startup", node_id=settings.node_id)
+        return 0
     log.info("node_actor_ready", node_id=settings.node_id, http_port=settings.http_port)
-
-    stop = threading.Event()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_: stop.set())
 
     while not stop.wait(HEALTH_INTERVAL_SECONDS):
         try:
@@ -87,12 +100,34 @@ def main() -> int:
             log.error("node_http_stopped", node_id=settings.node_id)
             return 1
 
+    _shutdown(actor)
+    log.info("node_stopped", node_id=settings.node_id)
+    return 0
+
+
+def _wait_ready(actor, stop: threading.Event) -> bool:
+    """Wait for the actor to serve HTTP; False if `stop` was set first.
+
+    Polled in short slices rather than one blocking ray.get, because a signal
+    handler only sets the event: the main thread has to come back and look.
+    """
+    pending = actor.ready.remote()
+    deadline = time.monotonic() + READY_TIMEOUT_SECONDS
+    while not stop.is_set():
+        done, _ = ray.wait([pending], timeout=READY_POLL_SECONDS)
+        if done:
+            ray.get(pending)
+            return True
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"node actor not ready after {READY_TIMEOUT_SECONDS} s")
+    return False
+
+
+def _shutdown(actor) -> None:
     try:
         ray.get(actor.shutdown.remote(), timeout=SHUTDOWN_TIMEOUT_SECONDS)
     except RayError:
         pass
-    log.info("node_stopped", node_id=settings.node_id)
-    return 0
 
 
 if __name__ == "__main__":
