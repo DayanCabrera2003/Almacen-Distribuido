@@ -37,7 +37,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Run the node's gRPC server for as long as the HTTP app is serving.
 
     The server is built here, not in `create_app`, because `add_insecure_port`
-    binds the socket immediately and `create_app` runs at import time.
+    binds the socket immediately, and an app may be built without ever being
+    served.
 
     Under the Ray transport there is no gRPC server: peers reach this node
     through its actor (see transport/ray_actor.py).
@@ -149,7 +150,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-# Before the app is built, so every component logs through the configured
+# Before any app is built, so every component logs through the configured
 # renderer from its first line.
 configure_logging_from_env()
-app = create_app()
+# No app is built at import time: uvicorn builds it with `--factory`, and the
+# Ray actor builds its own. Building one here would open the node's stores in
+# every process that imports this module.

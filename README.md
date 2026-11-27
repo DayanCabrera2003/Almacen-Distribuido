@@ -94,7 +94,7 @@ that change must start with it empty. Removing the node's volume
 
 ## Run a single node
 
-    uvicorn almacen.main:app --reload
+    uvicorn almacen.main:create_app --factory --reload
 
 By default, data is stored under `./data` (override with the `ALMACEN_DATA_DIR`
 environment variable). Interactive API docs: http://127.0.0.1:8000/docs
