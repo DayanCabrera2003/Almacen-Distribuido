@@ -63,8 +63,7 @@ def main() -> int:
     # connects or the actor starts, and the default SIGTERM action would kill
     # this process without stopping the node cleanly.
     stop = threading.Event()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_: stop.set())
+    _on_stop_signals(stop)
 
     settings = Settings.from_env()
     if settings.transport != "ray":
@@ -72,6 +71,9 @@ def main() -> int:
         return 2
 
     ray.init(address="auto", namespace=NAMESPACE)
+    # ray.init replaces the SIGTERM handler with Ray's own, which logs the
+    # signal and kills the process, so the node would never be shut down.
+    _on_stop_signals(stop)
     _evict_stale(settings.node_id)
     if stop.is_set():
         # Nothing of this node exists yet, so there is nothing to stop.
@@ -105,6 +107,11 @@ def main() -> int:
     _shutdown(actor)
     log.info("node_stopped", node_id=settings.node_id)
     return 0
+
+
+def _on_stop_signals(stop: threading.Event) -> None:
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
 
 
 def _wait_ready(actor, stop: threading.Event) -> bool:
