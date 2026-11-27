@@ -11,7 +11,6 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-import grpc
 import structlog
 
 from almacen.cluster.channels import ChannelPool
@@ -24,7 +23,6 @@ from almacen.cluster.replication_client import ReplicationClient
 from almacen.config import Peer, Settings
 from almacen.observability import describe_error
 from almacen.rpc import cluster_pb2 as pb
-from almacen.rpc import cluster_pb2_grpc as pb_grpc
 from almacen.rpc.gossip_codec import (
     decode_membership,
     encode_digest,
@@ -34,6 +32,8 @@ from almacen.rpc.record_codec import message_to_record, record_to_message
 from almacen.storage.blob_store import BlobStore
 from almacen.storage.gc_state import BlobGCState
 from almacen.storage.metadata_store import MetadataStore
+from almacen.transport.base import PeerError, PeerTransport
+from almacen.transport.grpc_transport import GrpcTransport
 
 logger = structlog.get_logger(__name__)
 
@@ -42,13 +42,25 @@ logger = structlog.get_logger(__name__)
 PROBE_TIMEOUT_SECONDS = 1.0
 
 
+def _resolve(
+    transport: PeerTransport | None, channels: ChannelPool | None
+) -> PeerTransport:
+    """The transport to use: the one given, or a gRPC one over `channels`."""
+    if transport is not None:
+        return transport
+    if channels is not None:
+        return GrpcTransport(channels)
+    raise TypeError("pass either transport or channels")
+
+
 def gossip_once(
     peer: Peer,
     *,
     settings: Settings,
     store: MetadataStore,
     membership: Membership,
-    channels: ChannelPool,
+    channels: ChannelPool | None = None,
+    transport: PeerTransport | None = None,
     now: datetime,
 ) -> bool:
     """Run one push-pull exchange with `peer`. Returns whether it succeeded.
@@ -57,6 +69,7 @@ def gossip_once(
     gossip exists to handle, and the caller is a background thread: an
     exception escaping here would stop that node gossiping for good, silently.
     """
+    transport = _resolve(transport, channels)
     log = logger.bind(node_id=settings.node_id, peer=peer.node_id)
     local_records = store.list_all()
     request = pb.GossipDigest(
@@ -66,9 +79,8 @@ def gossip_once(
     )
 
     try:
-        stub = pb_grpc.ClusterStub(channels.channel(peer.address))
-        delta = stub.Gossip(request, timeout=settings.rpc_timeout_seconds)
-    except grpc.RpcError as error:
+        delta = transport.gossip(peer, request, timeout=settings.rpc_timeout_seconds)
+    except PeerError as error:
         log.info("gossip_round_failed", stage="exchange", error=describe_error(error))
         membership.record_unreachable(peer.node_id, now)
         return False
@@ -101,11 +113,13 @@ def gossip_once(
         pushed = 0
         for record in local_records:
             if record.file_id in wanted:
-                stub.ReplicateRecord(
-                    record_to_message(record), timeout=settings.rpc_timeout_seconds
+                transport.replicate_record(
+                    peer,
+                    record_to_message(record),
+                    timeout=settings.rpc_timeout_seconds,
                 )
                 pushed += 1
-    except (grpc.RpcError, ValueError) as error:
+    except (PeerError, ValueError) as error:
         log.warning(
             "gossip_round_failed", stage="reconcile", error=describe_error(error)
         )
@@ -176,7 +190,8 @@ class GossipLoop:
         blob_store: BlobStore,
         gc_state: BlobGCState,
         membership: Membership,
-        channels: ChannelPool,
+        channels: ChannelPool | None = None,
+        transport: PeerTransport | None = None,
         replication_client: ReplicationClient,
         choose_peers: Callable[[datetime], list[Peer]] | None = None,
         now: Callable[[], datetime] | None = None,
@@ -186,7 +201,7 @@ class GossipLoop:
         self._blob_store = blob_store
         self._gc_state = gc_state
         self._membership = membership
-        self._channels = channels
+        self._transport = _resolve(transport, channels)
         self._replication_client = replication_client
         # Injected in tests. Random selection needs up to 23 rounds to converge
         # five nodes, so a test using it would be flaky at any round count fast
@@ -218,12 +233,12 @@ class GossipLoop:
             return
         peer = random.choice(dead)
         try:
-            stub = pb_grpc.ClusterStub(self._channels.channel(peer.address))
-            stub.Ping(
-                pb.PingRequest(from_node_id=self._settings.node_id),
+            self._transport.ping(
+                peer,
+                self._settings.node_id,
                 timeout=min(self._settings.rpc_timeout_seconds, PROBE_TIMEOUT_SECONDS),
             )
-        except grpc.RpcError:
+        except PeerError:
             return
         self._membership.record_reachable(peer.node_id, now)
 
@@ -247,7 +262,7 @@ class GossipLoop:
                     settings=self._settings,
                     store=self._store,
                     membership=self._membership,
-                    channels=self._channels,
+                    transport=self._transport,
                     now=now,
                 )
             except Exception:  # noqa: BLE001 - nothing may escape the thread

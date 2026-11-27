@@ -155,13 +155,13 @@ def test_a_peer_that_dies_mid_exchange_is_reported_not_raised(pair, monkeypatch)
     """
     import grpc
 
-    from almacen.cluster import gossip as gossip_module
+    from almacen.transport import grpc_transport
 
     nodes, peers, channels = pair
     record = FileRecord.new(name="a.txt", content_hash="h", node_id="node1")
     nodes["node1"]["store"].insert(record)  # node2 will ask for it
 
-    real_stub_factory = gossip_module.pb_grpc.ClusterStub
+    real_stub_factory = grpc_transport.cluster_pb2_grpc.ClusterStub
 
     class DiesAfterAnswering:
         def __init__(self, channel):
@@ -173,7 +173,9 @@ def test_a_peer_that_dies_mid_exchange_is_reported_not_raised(pair, monkeypatch)
         def ReplicateRecord(self, request, timeout=None):
             raise grpc.RpcError("peer went away after answering")
 
-    monkeypatch.setattr(gossip_module.pb_grpc, "ClusterStub", DiesAfterAnswering)
+    monkeypatch.setattr(
+        grpc_transport.cluster_pb2_grpc, "ClusterStub", DiesAfterAnswering
+    )
 
     assert run_round(nodes, peers, channels, "node1") is False
 
