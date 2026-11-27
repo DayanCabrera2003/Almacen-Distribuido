@@ -20,11 +20,13 @@ DEFAULT_BLOB_CATCHUP_BUDGET = 8
 # long; the demo deployment overrides it to seconds.
 DEFAULT_GRACE_TTL_SECONDS = 86400.0
 DEFAULT_GC_BUDGET = 32
+DEFAULT_HTTP_PORT = 8000
+TRANSPORTS = ("grpc", "ray")
 
 
 @dataclass(frozen=True)
 class Peer:
-    """One node in the cluster, addressable over gRPC."""
+    """One node in the cluster. `address` is used by the gRPC transport only."""
 
     node_id: str
     address: str  # "host:port"
@@ -62,6 +64,11 @@ class Settings:
     blob_catchup_budget: int = DEFAULT_BLOB_CATCHUP_BUDGET
     grace_ttl_seconds: float = DEFAULT_GRACE_TTL_SECONDS
     gc_budget: int = DEFAULT_GC_BUDGET
+    # Which node-to-node plane to use; see docs/architecture.md §18.
+    transport: str = "grpc"
+    # Only read when the node is started by the Ray launcher, which serves HTTP
+    # itself; under plain uvicorn the port is uvicorn's --port.
+    http_port: int = DEFAULT_HTTP_PORT
 
     def __post_init__(self) -> None:
         if self.replication_factor < 1:
@@ -91,6 +98,10 @@ class Settings:
             )
         if self.gc_budget < 1:
             raise ValueError(f"gc_budget must be >= 1, got {self.gc_budget}")
+        if self.transport not in TRANSPORTS:
+            raise ValueError(
+                f"transport must be one of {TRANSPORTS}, got {self.transport!r}"
+            )
         if self.write_quorum > self.replication_factor:
             raise ValueError(
                 f"write_quorum ({self.write_quorum}) cannot exceed "
@@ -116,11 +127,12 @@ class Settings:
         """Every peer except this node."""
         return tuple(p for p in self.peers if p.node_id != self.node_id)
 
+    def peer(self, node_id: str) -> Peer | None:
+        return next((p for p in self.peers if p.node_id == node_id), None)
+
     def peer_address(self, node_id: str) -> str | None:
-        for peer in self.peers:
-            if peer.node_id == node_id:
-                return peer.address
-        return None
+        peer = self.peer(node_id)
+        return peer.address if peer else None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -163,4 +175,6 @@ class Settings:
                 os.environ.get("ALMACEN_GRACE_TTL_SECONDS", DEFAULT_GRACE_TTL_SECONDS)
             ),
             gc_budget=int(os.environ.get("ALMACEN_GC_BUDGET", DEFAULT_GC_BUDGET)),
+            transport=os.environ.get("ALMACEN_TRANSPORT", "grpc"),
+            http_port=int(os.environ.get("ALMACEN_HTTP_PORT", DEFAULT_HTTP_PORT)),
         )
