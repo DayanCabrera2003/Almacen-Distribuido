@@ -1,0 +1,99 @@
+"""Container entry point for a node running on the Ray transport.
+
+`ray start` has already joined this container to the Ray cluster (see
+docker/ray-entrypoint.sh). This process creates the node's actor on this
+container's Ray node, waits until it serves HTTP, and then stays alive as its
+owner: the actor is not detached, so it ends when this process does. See
+docs/deployment.md, "Running on Ray".
+"""
+from __future__ import annotations
+
+import signal
+import sys
+import threading
+import time
+
+import ray
+import structlog
+from ray.exceptions import RayError
+from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
+
+from almacen.config import Settings
+from almacen.observability import configure_logging_from_env
+from almacen.transport.ray_actor import NodeActor
+from almacen.transport.ray_transport import NAMESPACE
+
+READY_TIMEOUT_SECONDS = 60.0
+HEALTH_INTERVAL_SECONDS = 2.0
+HEALTH_TIMEOUT_SECONDS = 10.0
+STALE_NAME_WAIT_SECONDS = 10.0
+SHUTDOWN_TIMEOUT_SECONDS = 8.0  # under docker stop's default 10 s grace
+
+log = structlog.get_logger(__name__)
+
+
+def _evict_stale(name: str) -> None:
+    """Kill an actor still holding this node's name from a previous run.
+
+    A non-detached actor dies with its owner, but Ray notices the owner is gone
+    asynchronously; a quick restart can find the name still taken.
+    """
+    try:
+        stale = ray.get_actor(name, namespace=NAMESPACE)
+    except ValueError:
+        return
+    log.warning("stale_node_actor_killed", node_id=name)
+    ray.kill(stale)
+    deadline = time.monotonic() + STALE_NAME_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            ray.get_actor(name, namespace=NAMESPACE)
+        except ValueError:
+            return
+        time.sleep(0.2)
+    raise RuntimeError(f"actor name {name!r} still taken after killing it")
+
+
+def main() -> int:
+    configure_logging_from_env()
+    settings = Settings.from_env()
+    if settings.transport != "ray":
+        log.error("wrong_transport", transport=settings.transport)
+        return 2
+
+    ray.init(address="auto", namespace=NAMESPACE)
+    _evict_stale(settings.node_id)
+    # Pinned to this container's Ray node: the actor binds the HTTP port that
+    # this container publishes, and its data directory is this container's volume.
+    here = ray.get_runtime_context().get_node_id()
+    actor = NodeActor.options(
+        name=settings.node_id,
+        scheduling_strategy=NodeAffinitySchedulingStrategy(node_id=here, soft=False),
+    ).remote(settings)
+    ray.get(actor.ready.remote(), timeout=READY_TIMEOUT_SECONDS)
+    log.info("node_actor_ready", node_id=settings.node_id, http_port=settings.http_port)
+
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+
+    while not stop.wait(HEALTH_INTERVAL_SECONDS):
+        try:
+            serving = ray.get(actor.alive.remote(), timeout=HEALTH_TIMEOUT_SECONDS)
+        except RayError as error:
+            log.error("node_actor_lost", node_id=settings.node_id, error=type(error).__name__)
+            return 1
+        if not serving:
+            log.error("node_http_stopped", node_id=settings.node_id)
+            return 1
+
+    try:
+        ray.get(actor.shutdown.remote(), timeout=SHUTDOWN_TIMEOUT_SECONDS)
+    except RayError:
+        pass
+    log.info("node_stopped", node_id=settings.node_id)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
