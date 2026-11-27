@@ -8,7 +8,6 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-import grpc
 import structlog
 
 from almacen.cluster.channels import ChannelPool
@@ -16,8 +15,9 @@ from almacen.cluster.membership import Membership, NodeState
 from almacen.config import Settings
 from almacen.domain.file_record import FileRecord
 from almacen.observability import describe_error
-from almacen.rpc import cluster_pb2_grpc as pb_grpc
 from almacen.rpc.record_codec import record_to_message
+from almacen.transport.base import PeerError, PeerTransport
+from almacen.transport.grpc_transport import GrpcTransport
 
 
 def _utcnow() -> datetime:
@@ -46,9 +46,13 @@ class MetadataReplicator:
         settings: Settings,
         channels: ChannelPool | None = None,
         membership: Membership | None = None,
+        *,
+        transport: PeerTransport | None = None,
     ) -> None:
         self._settings = settings
-        self._channels = channels or ChannelPool()
+        # `channels` is shorthand for a gRPC transport over that pool; the app
+        # passes `transport` explicitly so it can choose gRPC or Ray.
+        self._transport = transport or GrpcTransport(channels)
         self._membership = membership
         self._log = structlog.get_logger(__name__, node_id=settings.node_id)
 
@@ -73,9 +77,10 @@ class MetadataReplicator:
 
     def _push(self, peer, message) -> None:
         try:
-            stub = pb_grpc.ClusterStub(self._channels.channel(peer.address))
-            stub.ReplicateRecord(message, timeout=self._settings.rpc_timeout_seconds)
-        except grpc.RpcError as error:
+            self._transport.replicate_record(
+                peer, message, timeout=self._settings.rpc_timeout_seconds
+            )
+        except PeerError as error:
             self._log.warning(
                 "record_replication_failed",
                 peer=peer.node_id,
@@ -84,10 +89,10 @@ class MetadataReplicator:
             )
 
     def close(self) -> None:
-        """Close the channel pool.
+        """Close the transport.
 
-        Only safe when this replicator owns its pool. When a pool is shared with
+        Only safe when this replicator owns it. When a transport is shared with
         other clients — as it is in `create_app` — the owner closes it instead,
         or this would disconnect the others too.
         """
-        self._channels.close()
+        self._transport.close()
