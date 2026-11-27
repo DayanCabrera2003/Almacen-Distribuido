@@ -43,7 +43,7 @@ class ReplicationClient:
         self._blob_store = blob_store
         # `channels` is shorthand for a gRPC transport over that pool; the app
         # passes `transport` explicitly so it can choose gRPC or Ray.
-        self._transport = transport or GrpcTransport(channels)
+        self._transport = transport if transport is not None else GrpcTransport(channels)
         # Optional so a client can run without failure detection; without it
         # every peer is treated as alive.
         self._membership = membership

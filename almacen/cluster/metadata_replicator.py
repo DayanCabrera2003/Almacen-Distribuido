@@ -52,7 +52,7 @@ class MetadataReplicator:
         self._settings = settings
         # `channels` is shorthand for a gRPC transport over that pool; the app
         # passes `transport` explicitly so it can choose gRPC or Ray.
-        self._transport = transport or GrpcTransport(channels)
+        self._transport = transport if transport is not None else GrpcTransport(channels)
         self._membership = membership
         self._log = structlog.get_logger(__name__, node_id=settings.node_id)
 

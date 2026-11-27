@@ -25,6 +25,7 @@ from almacen.storage.blob_store import BlobStore
 from almacen.storage.gc_state import BlobGCState
 from almacen.storage.metadata_store import MetadataStore
 from almacen.storage.tag_index import TagIndex
+from almacen.transport.factory import build_transport
 
 logger = structlog.get_logger(__name__)
 
@@ -37,19 +38,24 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     The server is built here, not in `create_app`, because `add_insecure_port`
     binds the socket immediately and `create_app` runs at import time.
+
+    Under the Ray transport there is no gRPC server: peers reach this node
+    through its actor (see transport/ray_actor.py).
     """
     settings: Settings = app.state.settings
-    server = build_server(
-        blob_store=app.state.blob_store,
-        # The local store, never the replicating wrapper: records arriving from
-        # peers must not be pushed straight back out.
-        metadata_store=app.state.local_metadata_store,
-        node_id=settings.node_id,
-        membership=app.state.membership,
-        port=settings.grpc_port,
-        grace_ttl=timedelta(seconds=settings.grace_ttl_seconds),
-    )
-    server.start()
+    server = None
+    if settings.transport == "grpc":
+        server = build_server(
+            blob_store=app.state.blob_store,
+            # The local store, never the replicating wrapper: records arriving
+            # from peers must not be pushed straight back out.
+            metadata_store=app.state.local_metadata_store,
+            node_id=settings.node_id,
+            membership=app.state.membership,
+            port=settings.grpc_port,
+            grace_ttl=timedelta(seconds=settings.grace_ttl_seconds),
+        )
+        server.start()
     app.state.grpc_server = server
 
     # Started after the gRPC server so the node is reachable for the whole time
@@ -60,6 +66,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info(
         "node_started",
         node_id=settings.node_id,
+        transport=settings.transport,
         grpc_port=settings.grpc_port,
         peers=[p.node_id for p in settings.remote_peers],
         gossip_enabled=settings.gossip_enabled,
@@ -71,9 +78,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # and the channels that the next two lines tear down.
         if app.state.gossip_loop is not None:
             app.state.gossip_loop.stop()
-        server.stop(GRPC_SHUTDOWN_GRACE_SECONDS).wait()
-        # The pool is shared by both cluster clients, so it is closed here by its
-        # owner rather than by either of them.
+        if server is not None:
+            server.stop(GRPC_SHUTDOWN_GRACE_SECONDS).wait()
+        # The pool sits under the transport shared by every cluster client, so
+        # it is closed here by its owner rather than by any of them.
         app.state.channels.close()
         app.state.local_metadata_store.close()
         if app.state.gc_state is not None:
@@ -87,11 +95,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     blob_store = BlobStore(settings.data_dir)
     local_metadata_store = MetadataStore(settings.db_path)
-    # One pool shared by both cluster clients, so peers get one connection each.
+    # One pool, and one transport over it, shared by every cluster client, so
+    # peers get one connection each.
     channels = ChannelPool()
+    transport = build_transport(settings, channels)
 
     app.state.settings = settings
     app.state.channels = channels
+    app.state.transport = transport
     app.state.blob_store = blob_store
     app.state.local_metadata_store = local_metadata_store
     # One Membership instance, shared by the servicer, the loop and both
@@ -104,10 +115,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.membership = membership
     app.state.replication_client = ReplicationClient(
-        settings, blob_store, channels, membership
+        settings, blob_store, membership=membership, transport=transport
     )
     app.state.metadata_store = ReplicatedMetadataStore(
-        local_metadata_store, MetadataReplicator(settings, channels, membership)
+        local_metadata_store,
+        MetadataReplicator(settings, membership=membership, transport=transport),
     )
     # Queries read the local replica directly; there is nothing to replicate.
     app.state.tag_index = TagIndex(local_metadata_store)
@@ -126,7 +138,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             blob_store=blob_store,
             gc_state=app.state.gc_state,
             membership=membership,
-            channels=channels,
+            transport=transport,
             replication_client=app.state.replication_client,
         )
 
