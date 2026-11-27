@@ -998,7 +998,8 @@ Both are "longest partition the deployment intends to survive".
 
 ## 14. Deployment model
 
-There is one image (`docker/Dockerfile`) because there is one kind of node. A
+There is one image (`docker/Dockerfile`) because there is one kind of node
+(built with or without Ray; see §18). A
 cluster is deployed by hand: `docker build`, `docker network create` (a
 user-defined bridge, so containers resolve each other by name), one named volume
 per node, and one `docker run` per node with its own `ALMACEN_NODE_ID` and the
@@ -1186,7 +1187,8 @@ The cluster logic makes five kinds of call to a peer: store a blob, fetch a
 blob, push a record, ping, and run one gossip exchange. `PeerTransport`
 (`almacen/transport/base.py`) is exactly those five calls plus `close()`. The
 three callers (`ReplicationClient`, `MetadataReplicator` and the gossip loop)
-receive one transport from `create_app` and import neither `grpc` nor `ray`.
+receive one transport from `create_app` and make no gRPC or Ray calls
+themselves.
 `build_transport` (`almacen/transport/factory.py`) picks the implementation
 from the settings. It imports Ray only when Ray is chosen, so Ray is an
 optional dependency (`pip install -e '.[ray]'`) and the gRPC image does not
@@ -1203,7 +1205,7 @@ than every other call.
 
 | | gRPC (`grpc_transport.py`) | Ray (`ray_transport.py`) |
 | --- | --- | --- |
-| Blob transfer | Streamed in 1 MiB chunks | One actor call carrying the whole blob as one Ray object, so the largest file is bounded by the object store (100 MB in the deployment) |
+| Blob transfer | Streamed in 1 MiB chunks | One actor call carrying the whole blob as one Ray object, so the object store (100 MB in the deployment) is sized for blobs up to roughly that size |
 | Records, ping, gossip | Unary RPCs | Actor method calls |
 | Finding a peer | `host:port` from `ALMACEN_PEERS`, one long-lived channel each | The actor named after the peer's node id, in the `almacen` namespace. The address in `ALMACEN_PEERS` is not used, but the list still defines the cluster for placement |
 | Deadline | gRPC deadline | `ray.get(..., timeout=...)` |
