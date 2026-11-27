@@ -6,12 +6,17 @@ import pytest
 
 ray = pytest.importorskip("ray")
 
-from almacen.config import Peer, Settings  # noqa: E402
+from almacen.config import Peer  # noqa: E402
 from almacen.rpc import cluster_pb2 as pb  # noqa: E402
 from almacen.transport.base import PeerRejected, PeerUnreachable  # noqa: E402
 from almacen.transport.ray_actor import NodeActor  # noqa: E402
-from almacen.transport.ray_transport import NAMESPACE, RayTransport  # noqa: E402
-from tests.helpers import free_port  # noqa: E402
+from almacen.transport.ray_transport import RayTransport  # noqa: E402
+from tests.integration.ray_transport.nodes import (  # noqa: E402
+    node_settings,
+    start,
+    stop,
+    wait_until_name_free,
+)
 
 pytestmark = pytest.mark.ray
 
@@ -21,37 +26,27 @@ PEERS = tuple(Peer(n, f"{n}:0") for n in NODES)
 
 
 @pytest.fixture(scope="module")
-def cluster(tmp_path_factory):
-    ray.init(
-        num_cpus=2,
-        namespace=NAMESPACE,
-        include_dashboard=False,
-        object_store_memory=100 * 1024 * 1024,
-        log_to_driver=False,
-    )
+def cluster(ray_instance, tmp_path_factory):
     base = tmp_path_factory.mktemp("ray")
-    ports = {n: free_port() for n in NODES}
-    actors = {
-        n: NodeActor.options(name=n).remote(
-            Settings(
-                data_dir=base / n / "blobs",
-                db_path=base / n / "metadata.db",
-                node_id=n,
-                peers=PEERS,
-                # R < N, so some node must fetch content from a peer.
-                replication_factor=2,
-                write_quorum=2,
-                transport="ray",
-                http_port=ports[n],
-                gossip_interval_seconds=0,
-            )
+    settings = {
+        n: node_settings(
+            base,
+            n,
+            PEERS,
+            # R < N, so some node must fetch content from a peer.
+            replication_factor=2,
+            write_quorum=2,
         )
         for n in NODES
     }
-    ray.get([a.ready.remote() for a in actors.values()], timeout=60)
-    yield ports
-    ray.get([a.shutdown.remote() for a in actors.values()], timeout=30)
-    ray.shutdown()
+    actors = []
+    try:
+        # Created together and awaited together, so the nodes start in parallel.
+        actors = [NodeActor.options(name=n).remote(settings[n]) for n in NODES]
+        ray.get([a.ready.remote() for a in actors], timeout=60)
+        yield {n: settings[n].http_port for n in NODES}
+    finally:
+        stop(actors)
 
 
 @pytest.fixture
@@ -100,3 +95,34 @@ def test_ping_and_gossip_answer(transport):
     transport.ping(PEERS[2], "node1", timeout=10)
     delta = transport.gossip(PEERS[2], pb.GossipDigest(from_node_id="node1"), timeout=10)
     assert isinstance(delta, pb.GossipDelta)
+
+
+def test_a_killed_actor_is_unreachable_until_its_node_returns(cluster, transport, tmp_path):
+    # Outside PEERS on purpose: losing it does not disturb the shared cluster.
+    peer = Peer("node4", "node4:0")
+    actor = start(node_settings(tmp_path / "first", "node4", ()))
+    replacement = None
+    try:
+        transport.ping(peer, "node1", timeout=10)
+
+        ray.kill(actor)
+        with pytest.raises(PeerUnreachable):
+            transport.ping(peer, "node1", timeout=10)
+
+        # A new incarnation of the node registers under the same name. The
+        # same transport must reach it, so the dead handle cannot have stayed
+        # cached.
+        wait_until_name_free("node4")
+        replacement = start(node_settings(tmp_path / "second", "node4", ()))
+        transport.ping(peer, "node1", timeout=10)
+    finally:
+        stop([a for a in (actor, replacement) if a is not None])
+
+
+def test_a_call_past_its_deadline_is_unreachable(transport):
+    # No actor call can come back in zero seconds: it has to cross to another
+    # process and run there, so ray.get gives up at once.
+    with pytest.raises(PeerUnreachable, match="DEADLINE_EXCEEDED"):
+        transport.ping(PEERS[1], "node1", timeout=0)
+    # A deadline says nothing about the peer's health: it stays reachable.
+    transport.ping(PEERS[1], "node1", timeout=10)
