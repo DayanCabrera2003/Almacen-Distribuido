@@ -375,7 +375,7 @@ failure model.
 | Failure detection | This system's SWIM-style detector | Ray checks node health, and the same SWIM detector runs on top. Measured, Ray declared a partitioned node dead after about 63 s, and SWIM after 8.4 s |
 | Partition | Both sides keep accepting writes, and anti-entropy reconciles them on healing | The side without the head loses Ray, its node exits, and it rejoins after healing. A partition becomes a crash followed by a restart |
 | Single point of failure | None | The head. Losing it stops the Ray cluster |
-| Blob transfer | Streamed in 1 MiB chunks, no size bound | One Ray object per blob, bounded by the object store (100 MB here) |
+| Blob transfer | Streamed in 1 MiB chunks, no size bound | One Ray object per blob; the object store (100 MB here) is sized for blobs up to roughly that size |
 | Memory per node (measured) | Not a constraint at this scale | About 570 MiB for the head and 310 MiB per worker |
 | Image | 302 MB | 652 MB |
 
