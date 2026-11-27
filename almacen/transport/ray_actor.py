@@ -25,7 +25,12 @@ from almacen.rpc.replication_servicer import ReplicationServicer
 from almacen.transport.base import HandlerRejected
 
 READY_POLL_SECONDS = 0.05
-SHUTDOWN_JOIN_SECONDS = 10.0
+# In-flight requests get GRACEFUL_SHUTDOWN_SECONDS to finish, and the join
+# allows one more for the lifespan to stop gossip and close the stores. Both
+# stay under the launcher's SHUTDOWN_TIMEOUT_SECONDS, which in turn stays under
+# the 10 s that `docker stop` waits before killing the container.
+GRACEFUL_SHUTDOWN_SECONDS = 5
+SHUTDOWN_JOIN_SECONDS = 6.0
 # Peer calls and HTTP requests run concurrently; one slow peer must not hold up
 # every other call to this node.
 MAX_CONCURRENT_CALLS = 16
@@ -62,7 +67,13 @@ class NodeActor:
         # Off the main thread, uvicorn installs no signal handlers; the
         # launcher stops the server through shutdown().
         self._server = uvicorn.Server(
-            uvicorn.Config(self._app, host="0.0.0.0", port=settings.http_port, log_config=None)
+            uvicorn.Config(
+                self._app,
+                host="0.0.0.0",
+                port=settings.http_port,
+                log_config=None,
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
+            )
         )
         self._thread = threading.Thread(target=self._server.run, name="http", daemon=True)
         self._thread.start()

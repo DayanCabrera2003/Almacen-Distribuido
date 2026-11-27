@@ -28,7 +28,9 @@ READY_POLL_SECONDS = 0.5
 HEALTH_INTERVAL_SECONDS = 2.0
 HEALTH_TIMEOUT_SECONDS = 10.0
 STALE_NAME_WAIT_SECONDS = 10.0
-SHUTDOWN_TIMEOUT_SECONDS = 8.0  # under docker stop's default 10 s grace
+# Above the actor's own shutdown bound (ray_actor.SHUTDOWN_JOIN_SECONDS), so
+# a clean stop is waited for in full, and under docker stop's default 10 s grace.
+SHUTDOWN_TIMEOUT_SECONDS = 8.0
 
 log = structlog.get_logger(__name__)
 
